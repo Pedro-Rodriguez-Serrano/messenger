@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { AddContactForm } from './AddContactForm'
 import { useContacts } from './useContacts'
 
-export function ContactsPanel() {
+export function ContactsPanel({ onChat }: { onChat: (userId: string) => void }) {
   const {
     friends, incoming, outgoing, loading, error,
     sendRequest, accept, rejectOrCancel, removeFriend,
@@ -50,6 +50,7 @@ export function ContactsPanel() {
           <li key={c.user.id}>
             <strong>{c.user.displayName}</strong> (@{c.user.username})
             {c.user.personalMessage && <em> — {c.user.personalMessage}</em>}{' '}
+                        <button onClick={() => onChat(c.user.id)}>Chatear</button>{' '}
             <button
               onClick={() => {
                 if (window.confirm(`¿Eliminar a ${c.user.displayName}?`)) {
