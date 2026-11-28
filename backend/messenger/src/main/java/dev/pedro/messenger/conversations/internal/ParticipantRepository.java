@@ -14,4 +14,7 @@ public interface ParticipantRepository extends JpaRepository<ConversationPartici
 
     @Query("select p from ConversationParticipant p where p.id.conversationId in :ids")
     List<ConversationParticipant> findByConversationIds(@Param("ids") Collection<UUID> ids);
+
+    @Query("select p.id.userId from ConversationParticipant p where p.id.conversationId = :cid")
+    List<UUID> findUserIdsByConversation(@Param("cid") UUID conversationId);
 }

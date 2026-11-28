@@ -16,6 +16,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import dev.pedro.messenger.conversations.MessageSaved;
+import org.springframework.context.ApplicationEventPublisher;
 
 @Service
 public class ConversationService {
@@ -30,14 +32,17 @@ public class ConversationService {
     private final MessageRepository messages;
     private final UserDirectory users;
     private final ContactDirectory contacts;
+    private final ApplicationEventPublisher events;
 
     public ConversationService(ConversationRepository conversations, ParticipantRepository participants,
-                               MessageRepository messages, UserDirectory users, ContactDirectory contacts) {
+                               MessageRepository messages, UserDirectory users, ContactDirectory contacts,
+                               ApplicationEventPublisher events) {
         this.conversations = conversations;
         this.participants = participants;
         this.messages = messages;
         this.users = users;
         this.contacts = contacts;
+        this.events = events;
     }
 
     /** Mis conversaciones, la de actividad más reciente primero. */
@@ -102,8 +107,11 @@ public class ConversationService {
 
         Message saved = messages.saveAndFlush(
                 new Message(conversationId, conversation.nextSeq(), me, content, clientId));
-        return new Created<>(MessageResponse.from(saved), true);
-    }
+        MessageResponse response = MessageResponse.from(saved);
+        // Se publica dentro de la transacción: los oyentes AFTER_COMMIT solo lo reciben si se confirma
+        events.publishEvent(new MessageSaved(response.toView(),
+                participants.findUserIdsByConversation(conversationId)));
+        return new Created<>(response, true);}
 
     /**
      * Historial paginado por cursor, del más reciente al más antiguo.
@@ -165,5 +173,29 @@ public class ConversationService {
                     : null;
             return new ConversationResponse(c.getId(), c.getType(), members, last, c.getCreatedAt());
         }).toList();
+    }
+
+    private static final int SYNC_LIMIT = 100;
+
+    /** Mensajes de una conversación posteriores a un seq, más una marca de si quedan más. */
+    public record SyncSlice(List<MessageResponse> messages, boolean hasMore) {}
+
+    /**
+     * Mensajes con seq mayor que afterSeq, en orden ascendente (máximo 100).
+     * Devuelve vacío si no participas o la conversación no existe.
+     */
+    @Transactional(readOnly = true)
+    public Optional<SyncSlice> syncAfter(UUID me, UUID conversationId, long afterSeq) {
+        if (afterSeq < 0) {
+            throw new ConversationException(Reason.INVALID, "afterSeq no puede ser negativo");
+        }
+        if (!participants.existsById(new ParticipantId(conversationId, me))) {
+            return Optional.empty();
+        }
+        List<Message> rows = messages.findByConversationIdAndSeqGreaterThanOrderBySeqAsc(
+                conversationId, afterSeq, PageRequest.of(0, SYNC_LIMIT + 1));
+        boolean hasMore = rows.size() > SYNC_LIMIT;
+        List<Message> slice = hasMore ? rows.subList(0, SYNC_LIMIT) : rows;
+        return Optional.of(new SyncSlice(slice.stream().map(MessageResponse::from).toList(), hasMore));
     }
 }

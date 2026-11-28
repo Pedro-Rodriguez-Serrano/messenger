@@ -6,6 +6,7 @@ import dev.pedro.messenger.identity.UserDirectory;
 import dev.pedro.messenger.identity.UserSummary;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.data.domain.Pageable;
 import org.springframework.test.util.ReflectionTestUtils;
 import java.util.List;
@@ -16,6 +17,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
+import org.springframework.context.ApplicationEventPublisher;
+import dev.pedro.messenger.conversations.MessageSaved;
 
 class ConversationServiceTest {
 
@@ -24,8 +27,9 @@ class ConversationServiceTest {
     private final MessageRepository messages = mock(MessageRepository.class);
     private final UserDirectory users = mock(UserDirectory.class);
     private final ContactDirectory contacts = mock(ContactDirectory.class);
+    private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
     private final ConversationService service =
-            new ConversationService(conversations, participants, messages, users, contacts);
+            new ConversationService(conversations, participants, messages, users, contacts, events);
 
     private final UUID ana = UUID.randomUUID();
     private final UUID pepe = UUID.randomUUID();
@@ -140,6 +144,7 @@ class ConversationServiceTest {
         assertThat(result.created()).isTrue();
         assertThat(result.value().seq()).isEqualTo(5);
         assertThat(conv.getLastSeq()).isEqualTo(5);
+        verify(events).publishEvent(any(MessageSaved.class));
     }
 
     @Test
@@ -156,6 +161,7 @@ class ConversationServiceTest {
         assertThat(result.created()).isFalse();
         assertThat(result.value().seq()).isEqualTo(7);
         verify(messages, never()).saveAndFlush(any());
+        verify(events, never()).publishEvent(any(Object.class));
     }
 
     @Test
@@ -211,5 +217,25 @@ class ConversationServiceTest {
     void rejectsInvalidLimit() {
         assertReason(() -> service.listMessages(ana, convId, null, 0), Reason.INVALID);
         assertReason(() -> service.listMessages(ana, convId, null, 101), Reason.INVALID);
+    }
+
+    @Test
+    void syncReturnsOnlyMessagesAfterTheCursor() {
+        when(participants.existsById(new ParticipantId(convId, ana))).thenReturn(true);
+        when(messages.findByConversationIdAndSeqGreaterThanOrderBySeqAsc(eq(convId), eq(5L), any(Pageable.class)))
+                .thenReturn(List.of(message(6), message(7)));
+
+        var slice = service.syncAfter(ana, convId, 5).orElseThrow();
+
+        assertThat(slice.messages()).extracting(MessageResponse::seq).containsExactly(6L, 7L);
+        assertThat(slice.hasMore()).isFalse();
+    }
+
+    @Test
+    void syncOmitsConversationsWhereYouDoNotParticipate() {
+        when(participants.existsById(new ParticipantId(convId, ana))).thenReturn(false);
+
+        assertThat(service.syncAfter(ana, convId, 0)).isEmpty();
+        verify(messages, never()).findByConversationIdAndSeqGreaterThanOrderBySeqAsc(any(), anyLong(), any());
     }
 }

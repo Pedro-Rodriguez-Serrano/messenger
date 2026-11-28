@@ -1,0 +1,145 @@
+package dev.pedro.messenger.realtime.internal;
+
+import dev.pedro.messenger.conversations.MessageView;
+import dev.pedro.messenger.conversations.Messaging;
+import dev.pedro.messenger.conversations.MessagingException;
+import dev.pedro.messenger.conversations.MessagingException.Reason;
+import dev.pedro.messenger.conversations.SendResult;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketSession;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import java.time.Instant;
+import java.util.Map;
+import java.util.UUID;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
+
+class RealtimeHandlerTest {
+
+    private final ObjectMapper mapper = JsonMapper.builder().build();
+    private final ConnectionRegistry registry = new ConnectionRegistry();
+    private final Messaging messaging = mock(Messaging.class);
+    private final MessageRateLimiter limiter = new MessageRateLimiter();
+    private final RealtimeHandler handler = new RealtimeHandler(registry, new EventSender(mapper),
+            limiter, new OriginTracker(), messaging, mapper);
+    private final WebSocketSession session = mock(WebSocketSession.class);
+
+    private final UUID ana = UUID.randomUUID();
+    private final UUID convId = UUID.randomUUID();
+    private final UUID clientId = UUID.randomUUID();
+    private final UUID requestId = UUID.randomUUID();
+
+    @BeforeEach
+    void connect() {
+        when(session.getId()).thenReturn("s1");
+        registry.add(new Connection(ana, session));
+    }
+
+    private void receive(String json) {
+        handler.handleTextMessage(session, new TextMessage(json));
+    }
+
+    private String sendJson(String content) {
+        return """
+            {"v":1,"type":"message.send","id":"%s",
+             "data":{"conversationId":"%s","clientId":"%s","content":"%s"}}
+            """.formatted(requestId, convId, clientId, content);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> lastFrame() throws Exception {
+        ArgumentCaptor<TextMessage> captor = ArgumentCaptor.forClass(TextMessage.class);
+        verify(session, atLeastOnce()).sendMessage(captor.capture());
+        return mapper.readValue(captor.getValue().getPayload(), Map.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> data(Map<String, Object> frame) {
+        return (Map<String, Object>) frame.get("data");
+    }
+
+    @Test
+    void pingGetsPong() throws Exception {
+        receive("{\"v\":1,\"type\":\"ping\",\"id\":\"" + requestId + "\",\"data\":{}}");
+
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("pong");
+        assertThat(frame.get("replyTo")).isEqualTo(requestId.toString());
+    }
+
+    @Test
+    void unknownTypeGetsError() throws Exception {
+        receive("{\"v\":1,\"type\":\"inventado\",\"id\":\"" + requestId + "\",\"data\":{}}");
+
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("error");
+        assertThat(data(frame).get("code")).isEqualTo("UNKNOWN_TYPE");
+    }
+
+    @Test
+    void malformedJsonGetsError() throws Exception {
+        receive("esto no es json");
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("INVALID");
+    }
+
+    @Test
+    void unsupportedVersionGetsError() throws Exception {
+        receive("{\"v\":2,\"type\":\"ping\",\"id\":\"" + requestId + "\",\"data\":{}}");
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("INVALID");
+    }
+
+    @Test
+    void sendSavesAndAcknowledges() throws Exception {
+        var saved = new MessageView(UUID.randomUUID(), convId, 1, ana, "text", "hola", clientId, Instant.now());
+        when(messaging.send(ana, convId, clientId, "hola")).thenReturn(new SendResult(saved, false));
+
+        receive(sendJson("hola"));
+
+        verify(messaging).send(ana, convId, clientId, "hola");
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("message.ack");
+        assertThat(frame.get("replyTo")).isEqualTo(requestId.toString());
+        assertThat(data(frame).get("duplicate")).isEqualTo(false);
+    }
+
+    @Test
+    void businessErrorsBecomeErrorFrames() throws Exception {
+        when(messaging.send(any(), any(), any(), anyString()))
+                .thenThrow(new MessagingException(Reason.FORBIDDEN, "No eres participante"));
+
+        receive(sendJson("hola"));
+
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("error");
+        assertThat(frame.get("replyTo")).isEqualTo(requestId.toString());
+        assertThat(data(frame).get("code")).isEqualTo("FORBIDDEN");
+    }
+
+    @Test
+    void blankContentIsRejectedBeforeReachingMessaging() throws Exception {
+        receive(sendJson("   "));
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("INVALID");
+        verify(messaging, never()).send(any(), any(), any(), anyString());
+    }
+
+    @Test
+    void twentyFirstMessageIsRateLimited() throws Exception {
+        var saved = new MessageView(UUID.randomUUID(), convId, 1, ana, "text", "hola", clientId, Instant.now());
+        when(messaging.send(any(), any(), any(), anyString())).thenReturn(new SendResult(saved, false));
+
+        for (int i = 0; i < MessageRateLimiter.MAX; i++) receive(sendJson("hola"));
+        receive(sendJson("hola"));
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("RATE_LIMITED");
+        verify(messaging, times(MessageRateLimiter.MAX)).send(any(), any(), any(), anyString());
+    }
+}

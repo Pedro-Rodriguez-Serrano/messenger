@@ -16,4 +16,7 @@ public interface MessageRepository extends JpaRepository<Message, UUID> {
 
     List<Message> findByConversationIdAndSeqLessThanOrderBySeqDesc(
             UUID conversationId, long seq, Pageable pageable);
+
+    List<Message> findByConversationIdAndSeqGreaterThanOrderBySeqAsc(
+            UUID conversationId, long seq, Pageable pageable);
 }
