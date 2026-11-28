@@ -4,6 +4,8 @@ import { ConversationList } from '../chat/ConversationList'
 import { useConversations } from '../chat/useConversations'
 import { ContactsPanel } from '../contacts/ContactsPanel'
 import { useAuth } from '../auth/useAuth'
+import { useRealtime } from '../realtime/useRealtime'
+const { state } = useRealtime()
 
 export function HomePage() {
   const { user, logout } = useAuth()
@@ -28,6 +30,7 @@ export function HomePage() {
       <header>
         <h1>Hola, {user?.displayName}</h1>
         <p>@{user?.username}</p>
+        <p>Tiempo real: {state === 'open' ? 'conectado' : 'reconectando…'}</p>
         <button onClick={logout}>Cerrar sesión</button>
       </header>
 

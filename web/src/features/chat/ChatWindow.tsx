@@ -8,8 +8,9 @@ const time = (iso: string) =>
 
 export function ChatWindow({ conversation }: { conversation: Conversation }) {
   const { user } = useAuth()
-  const { messages, pending, hasOlder, loading, error, send, retry, discard, loadOlder } =
+  const { messages, pending, hasOlder, connected, loading, error, send, retry, discard, loadOlder } =
     useChat(conversation.id)
+        {!connected && <p role="status">Sin conexión en tiempo real. Reconectando…</p>}
   const [text, setText] = useState('')
   const listRef = useRef<HTMLDivElement>(null)
 

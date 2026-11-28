@@ -2,6 +2,8 @@
 
 const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080'
 
+export const BASE_URL = import.meta.env.VITE_API_URL ?? 'http://localhost:8080'
+
 /** Error en formato Problem Details (RFC 9457), como define el contrato. */
 export interface Problem {
   type?: string
