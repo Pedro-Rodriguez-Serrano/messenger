@@ -5,11 +5,11 @@ import { useConversations } from '../chat/useConversations'
 import { ContactsPanel } from '../contacts/ContactsPanel'
 import { useAuth } from '../auth/useAuth'
 import { useRealtime } from '../realtime/useRealtime'
-const { state } = useRealtime()
 
 export function HomePage() {
   const { user, logout } = useAuth()
   const { conversations, error, openDirect } = useConversations()
+  const { state } = useRealtime()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [chatError, setChatError] = useState<string | null>(null)
 
