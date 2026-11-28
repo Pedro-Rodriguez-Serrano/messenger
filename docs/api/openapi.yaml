@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Messenger API
-  version: 1.1.0
+  version: 1.3.0
   description: API del messenger. Módulos incluidos identidad (registro, login, usuario actual) y contactos (amigos y solicitudes).
 
 servers:
@@ -12,6 +12,10 @@ tags:
     description: Registro y autenticación
   - name: contacts
     description: Amigos y solicitudes de amistad
+  - name: conversations
+    description: Conversaciones y mensajes
+  - name: realtime
+    description: Acceso al canal WebSocket (ver docs/api/realtime-events.md)
 
 paths:
   /api/v1/auth/register:
@@ -260,6 +264,187 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /api/v1/conversations:
+    get:
+      tags: [conversations]
+      operationId: listConversations
+      summary: Lista mis conversaciones, la de actividad más reciente primero
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: Lista de conversaciones
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Conversation'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [conversations]
+      operationId: openDirectConversation
+      summary: Abre (o recupera) la conversación directa con un amigo
+      description: Es idempotente. Si la conversación ya existe, se devuelve la misma con 200.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OpenConversationRequest'
+      responses:
+        '200':
+          description: La conversación ya existía
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '201':
+          description: Conversación creada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Conversation'
+        '400':
+          description: Datos inválidos o conversación contigo mismo
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: No sois amigos
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: No existe ese usuario
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/conversations/{conversationId}/messages:
+    get:
+      tags: [conversations]
+      operationId: listMessages
+      summary: Historial paginado por cursor, del más reciente al más antiguo
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+        - name: before
+          in: query
+          required: false
+          description: Cursor. Devuelve solo mensajes con seq menor que este valor.
+          schema:
+            type: integer
+            format: int64
+            minimum: 1
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 50
+      responses:
+        '200':
+          description: Página de mensajes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MessagePage'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: No eres participante de esta conversación
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: La conversación no existe
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+    post:
+      tags: [conversations]
+      operationId: sendMessage
+      summary: Envía un mensaje de texto
+      description: >
+        Idempotente por clientId. Si ya se guardó un mensaje tuyo con ese clientId,
+        no se duplica y se devuelve el original con 200.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMessageRequest'
+      responses:
+        '200':
+          description: Reintento detectado; se devuelve el mensaje ya guardado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '201':
+          description: Mensaje guardado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: No eres participante de esta conversación
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: La conversación no existe
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
+  /api/v1/realtime/tickets:
+    post:
+      tags: [realtime]
+      operationId: createWebSocketTicket
+      summary: Pide un ticket de un solo uso para abrir el WebSocket
+      description: >
+        Los navegadores no pueden enviar cabeceras en un WebSocket, así que el cliente
+        pide aquí un ticket (con su token normal) y lo usa en wss://.../ws?ticket=...
+        El ticket caduca en pocos segundos y solo sirve una vez.
+      security:
+        - bearerAuth: []
+      responses:
+        '201':
+          description: Ticket creado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebSocketTicket'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -270,6 +455,13 @@ components:
   parameters:
     RequestId:
       name: requestId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ConversationId:
+      name: conversationId
       in: path
       required: true
       schema:
@@ -442,3 +634,109 @@ components:
                 type: string
               message:
                 type: string
+
+    OpenConversationRequest:
+      type: object
+      required: [userId]
+      properties:
+        userId:
+          type: string
+          format: uuid
+          description: Id del amigo con quien abrir la conversación
+
+    Conversation:
+      type: object
+      required: [id, type, participants, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [direct, group]
+        participants:
+          type: array
+          description: Todos los participantes, incluido tú
+          items:
+            $ref: '#/components/schemas/UserSummary'
+        lastMessage:
+          allOf:
+            - $ref: '#/components/schemas/Message'
+          nullable: true
+        createdAt:
+          type: string
+          format: date-time
+
+    Message:
+      type: object
+      required: [id, conversationId, seq, type, content, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        conversationId:
+          type: string
+          format: uuid
+        seq:
+          type: integer
+          format: int64
+          description: Número correlativo dentro de la conversación (1, 2, 3...). Sirve para ordenar y detectar huecos.
+        senderId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Nulo en mensajes de sistema
+        type:
+          type: string
+          enum: [text, system]
+        content:
+          type: string
+        clientId:
+          type: string
+          format: uuid
+          nullable: true
+          description: Id temporal generado por el cliente al enviar
+        createdAt:
+          type: string
+          format: date-time
+          description: Hora asignada por el servidor
+
+    SendMessageRequest:
+      type: object
+      required: [clientId, content]
+      properties:
+        clientId:
+          type: string
+          format: uuid
+          description: UUID generado por el cliente antes de enviar; garantiza que un reintento no duplique
+        content:
+          type: string
+          minLength: 1
+          maxLength: 2000
+
+    MessagePage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          description: Mensajes del más reciente al más antiguo
+          items:
+            $ref: '#/components/schemas/Message'
+        nextCursor:
+          type: integer
+          format: int64
+          nullable: true
+          description: Valor a pasar como "before" para la página siguiente. Nulo si no hay más.
+
+    WebSocketTicket:
+      type: object
+      required: [ticket, expiresIn]
+      properties:
+        ticket:
+          type: string
+          description: Valor de un solo uso para el parámetro ?ticket= del WebSocket
+        expiresIn:
+          type: integer
+          description: Segundos hasta que caduca el ticket
+          example: 30
