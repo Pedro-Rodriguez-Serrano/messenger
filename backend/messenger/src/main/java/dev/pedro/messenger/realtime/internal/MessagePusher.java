@@ -4,6 +4,7 @@ import dev.pedro.messenger.conversations.MessageSaved;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import dev.pedro.messenger.conversations.ConversationCreated;
 import java.util.Map;
 import java.util.UUID;
 
@@ -29,6 +30,17 @@ class MessagePusher {
                 if (!connection.id().equals(skip)) {
                     sender.send(connection, "message.new", null, Map.of("message", event.message()));
                 }
+            }
+        }
+    }
+
+    /** Avisa a todas las conexiones de los dos participantes de que hay un chat nuevo. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    void onConversationCreated(ConversationCreated event) {
+        for (UUID userId : event.participantIds()) {
+            for (Connection connection : registry.of(userId)) {
+                sender.send(connection, "conversation.new", null,
+                        Map.of("conversation", event.conversation()));
             }
         }
     }

@@ -1,6 +1,7 @@
 package dev.pedro.messenger.conversations.internal;
 
 import dev.pedro.messenger.contacts.ContactDirectory;
+import dev.pedro.messenger.conversations.ConversationCreated;
 import dev.pedro.messenger.conversations.internal.ConversationException.Reason;
 import dev.pedro.messenger.identity.UserDirectory;
 import dev.pedro.messenger.identity.UserSummary;
@@ -95,6 +96,7 @@ class ConversationServiceTest {
 
         assertThat(result.created()).isTrue();
         verify(participants, times(2)).save(any(ConversationParticipant.class));
+        verify(events).publishEvent(any(ConversationCreated.class));
     }
 
     @Test
@@ -105,6 +107,7 @@ class ConversationServiceTest {
 
         assertThat(result.created()).isFalse();
         verify(participants, never()).save(any());
+        verify(events, never()).publishEvent(any(Object.class));
     }
 
     @Test

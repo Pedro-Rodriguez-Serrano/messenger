@@ -1,6 +1,7 @@
 package dev.pedro.messenger.conversations.internal;
 
 import dev.pedro.messenger.contacts.ContactDirectory;
+import dev.pedro.messenger.conversations.ConversationCreated;
 import dev.pedro.messenger.conversations.internal.ConversationException.Reason;
 import dev.pedro.messenger.identity.UserDirectory;
 import dev.pedro.messenger.identity.UserSummary;
@@ -81,7 +82,12 @@ public class ConversationService {
             participants.save(new ConversationParticipant(newId, otherId));
         }
         Conversation conversation = conversations.findByDirectKey(key).orElseThrow();
-        return new Created<>(toResponses(List.of(conversation)).get(0), created);
+        ConversationResponse response = toResponses(List.of(conversation)).get(0);
+        if (created) {
+            // Dentro de la transacción: los oyentes AFTER_COMMIT solo lo reciben si se confirma
+            events.publishEvent(new ConversationCreated(response.toView(), List.of(me, otherId)));
+        }
+        return new Created<>(response, created);
     }
 
     /**
