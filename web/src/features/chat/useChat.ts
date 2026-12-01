@@ -142,7 +142,7 @@ export function useChat(conversationId: string) {
         try {
           if (client && connected) {
             try {
-              await client.markRead(conversationId, seq)
+              //await client.markRead(conversationId, seq) //todo
             } catch (e) {
               // Un rechazo del servidor es definitivo; un fallo de transporte se reintenta por REST
               if (e instanceof RealtimeError && e.code !== 'TRANSPORT') throw e
