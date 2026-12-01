@@ -1,6 +1,7 @@
 package dev.pedro.messenger.conversations.internal;
 
 import dev.pedro.messenger.conversations.internal.ConversationService.Created;
+import dev.pedro.messenger.conversations.ReadResult;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -58,4 +59,14 @@ public class ConversationsController {
     private static UUID me(Jwt jwt) {
         return UUID.fromString(jwt.getSubject());
     }
+
+    /** POST /api/v1/conversations/{id}/read: marca como leída hasta upToSeq. 200, 400, 403 o 404. */
+    @PostMapping("/{conversationId}/read")
+    public ReadStateResponse markRead(@AuthenticationPrincipal Jwt jwt,
+                                      @PathVariable UUID conversationId,
+                                      @Valid @RequestBody MarkReadRequest body) {
+        ReadResult result = service.markRead(me(jwt), conversationId, body.upToSeq());
+        return new ReadStateResponse(result.conversationId(), result.lastReadSeq());
+    }
+
 }

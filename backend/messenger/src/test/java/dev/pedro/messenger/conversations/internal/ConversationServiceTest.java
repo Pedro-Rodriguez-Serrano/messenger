@@ -5,6 +5,8 @@ import dev.pedro.messenger.conversations.ConversationCreated;
 import dev.pedro.messenger.conversations.internal.ConversationException.Reason;
 import dev.pedro.messenger.identity.UserDirectory;
 import dev.pedro.messenger.identity.UserSummary;
+import dev.pedro.messenger.conversations.ConversationRead;
+import dev.pedro.messenger.conversations.ReadReceipt;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.context.ApplicationEventPublisher;
@@ -46,6 +48,18 @@ class ConversationServiceTest {
         ReflectionTestUtils.setField(c, "type", "direct");
         ReflectionTestUtils.setField(c, "lastSeq", lastSeq);
         return c;
+    }
+
+    private ConversationParticipant participant(UUID user, long lastRead) {
+        ConversationParticipant p = new ConversationParticipant(convId, user);
+        ReflectionTestUtils.setField(p, "lastReadSeq", lastRead);
+        return p;
+    }
+
+    private void participantScenario(long lastSeq) {
+        when(conversations.existsById(convId)).thenReturn(true);
+        when(participants.existsById(new ParticipantId(convId, ana))).thenReturn(true);
+        when(conversations.findById(convId)).thenReturn(Optional.of(conversation(lastSeq)));
     }
 
     private Message message(long seq) {
@@ -240,5 +254,67 @@ class ConversationServiceTest {
 
         assertThat(service.syncAfter(ana, convId, 0)).isEmpty();
         verify(messages, never()).findByConversationIdAndSeqGreaterThanOrderBySeqAsc(any(), anyLong(), any());
+    }
+
+    // ---------- visto ----------
+
+    @Test
+    void markReadAdvancesThePointerAndPublishesAnEvent() {
+        participantScenario(10);
+        when(participants.advanceLastRead(convId, ana, 7)).thenReturn(1);
+
+        var result = service.markRead(ana, convId, 7);
+
+        assertThat(result.advanced()).isTrue();
+        assertThat(result.lastReadSeq()).isEqualTo(7);
+        verify(events).publishEvent(any(ConversationRead.class));
+    }
+
+    @Test
+    void markReadNeverMovesBackwards() {
+        participantScenario(10);
+        when(participants.advanceLastRead(convId, ana, 3)).thenReturn(0);
+        when(participants.findById(new ParticipantId(convId, ana)))
+                .thenReturn(Optional.of(participant(ana, 9)));
+
+        var result = service.markRead(ana, convId, 3);
+
+        assertThat(result.advanced()).isFalse();
+        assertThat(result.lastReadSeq()).isEqualTo(9);
+        verify(events, never()).publishEvent(any(Object.class));
+    }
+
+    @Test
+    void markReadRejectsASeqThatDoesNotExist() {
+        participantScenario(10);
+
+        assertReason(() -> service.markRead(ana, convId, 11), Reason.INVALID);
+        assertReason(() -> service.markRead(ana, convId, 0), Reason.INVALID);
+        verify(participants, never()).advanceLastRead(any(), any(), anyLong());
+    }
+
+    @Test
+    void nonParticipantCannotMarkRead() {
+        when(conversations.existsById(convId)).thenReturn(true);
+        when(participants.existsById(new ParticipantId(convId, ana))).thenReturn(false);
+
+        assertReason(() -> service.markRead(ana, convId, 1), Reason.FORBIDDEN);
+    }
+
+    @Test
+    void listIncludesUnreadCountAndReadReceipts() {
+        when(participants.findConversationIdsByUser(ana)).thenReturn(List.of(convId));
+        when(conversations.findAllById(any())).thenReturn(List.of(conversation(5)));
+        when(participants.findByConversationIds(any()))
+                .thenReturn(List.of(participant(ana, 2), participant(pepe, 5)));
+        when(users.findAllByIds(any()))
+                .thenReturn(Map.of(ana, summary(ana, "ana"), pepe, summary(pepe, "pepe")));
+        when(messages.countUnread(convId, 2L, ana)).thenReturn(3L);
+
+        var response = service.listMine(ana).get(0);
+
+        assertThat(response.unreadCount()).isEqualTo(3);
+        assertThat(response.readReceipts()).extracting(ReadReceipt::lastReadSeq)
+                .containsExactlyInAnyOrder(2L, 5L);
     }
 }

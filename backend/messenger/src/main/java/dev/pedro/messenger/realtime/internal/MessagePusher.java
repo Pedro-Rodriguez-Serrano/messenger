@@ -5,6 +5,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
 import dev.pedro.messenger.conversations.ConversationCreated;
+import dev.pedro.messenger.conversations.ConversationRead;
 import java.util.Map;
 import java.util.UUID;
 
@@ -41,6 +42,22 @@ class MessagePusher {
             for (Connection connection : registry.of(userId)) {
                 sender.send(connection, "conversation.new", null,
                         Map.of("conversation", event.conversation()));
+            }
+        }
+    }
+
+    /** Avisa de que alguien ha leído, a todos los participantes salvo la conexión que lo envió. */
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    void onConversationRead(ConversationRead event) {
+        String skip = origin.get();
+        for (UUID userId : event.participantIds()) {
+            for (Connection connection : registry.of(userId)) {
+                if (!connection.id().equals(skip)) {
+                    sender.send(connection, "read", null, Map.of(
+                            "conversationId", event.conversationId(),
+                            "userId", event.userId(),
+                            "upToSeq", event.upToSeq()));
+                }
             }
         }
     }

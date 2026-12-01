@@ -19,6 +19,9 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import dev.pedro.messenger.conversations.MessageSaved;
 import org.springframework.context.ApplicationEventPublisher;
+import dev.pedro.messenger.conversations.ConversationRead;
+import dev.pedro.messenger.conversations.ReadReceipt;
+import dev.pedro.messenger.conversations.ReadResult;
 
 @Service
 public class ConversationService {
@@ -54,7 +57,7 @@ public class ConversationService {
         List<Conversation> sorted = conversations.findAllById(ids).stream()
                 .sorted(Comparator.comparing(Conversation::lastActivity, Comparator.reverseOrder()))
                 .toList();
-        return toResponses(sorted);
+        return toResponses(sorted, me);
     }
 
     /**
@@ -82,7 +85,7 @@ public class ConversationService {
             participants.save(new ConversationParticipant(newId, otherId));
         }
         Conversation conversation = conversations.findByDirectKey(key).orElseThrow();
-        ConversationResponse response = toResponses(List.of(conversation)).get(0);
+        ConversationResponse response = toResponses(List.of(conversation), me).get(0);
         if (created) {
             // Dentro de la transacción: los oyentes AFTER_COMMIT solo lo reciben si se confirma
             events.publishEvent(new ConversationCreated(response.toView(), List.of(me, otherId)));
@@ -161,23 +164,36 @@ public class ConversationService {
         return x.compareTo(y) < 0 ? x + ":" + y : y + ":" + x;
     }
 
-    private List<ConversationResponse> toResponses(List<Conversation> list) {
+    private List<ConversationResponse> toResponses(List<Conversation> list, UUID me) {
         List<UUID> ids = list.stream().map(Conversation::getId).toList();
-        Map<UUID, List<UUID>> memberIds = participants.findByConversationIds(ids).stream()
-                .collect(Collectors.groupingBy(p -> p.getId().conversationId(),
-                        Collectors.mapping(p -> p.getId().userId(), Collectors.toList())));
-        Set<UUID> allUsers = memberIds.values().stream()
-                .flatMap(List::stream).collect(Collectors.toSet());
+        Map<UUID, List<ConversationParticipant>> members = participants.findByConversationIds(ids).stream()
+                .collect(Collectors.groupingBy(p -> p.getId().conversationId()));
+        Set<UUID> allUsers = members.values().stream()
+                .flatMap(List::stream)
+                .map(p -> p.getId().userId())
+                .collect(Collectors.toSet());
         Map<UUID, UserSummary> profiles = users.findAllByIds(allUsers);
 
         return list.stream().map(c -> {
-            List<UserSummary> members = memberIds.getOrDefault(c.getId(), List.of()).stream()
-                    .map(profiles::get).filter(Objects::nonNull).toList();
+            List<ConversationParticipant> ps = members.getOrDefault(c.getId(), List.of());
+            List<UserSummary> summaries = ps.stream()
+                    .map(p -> profiles.get(p.getId().userId()))
+                    .filter(Objects::nonNull)
+                    .toList();
+            List<ReadReceipt> receipts = ps.stream()
+                    .map(p -> new ReadReceipt(p.getId().userId(), p.getLastReadSeq()))
+                    .toList();
+            long myRead = ps.stream()
+                    .filter(p -> p.getId().userId().equals(me))
+                    .mapToLong(ConversationParticipant::getLastReadSeq)
+                    .findFirst().orElse(0);
             MessageResponse last = c.getLastSeq() > 0
                     ? messages.findByConversationIdAndSeq(c.getId(), c.getLastSeq())
                     .map(MessageResponse::from).orElse(null)
                     : null;
-            return new ConversationResponse(c.getId(), c.getType(), members, last, c.getCreatedAt());
+            int unread = c.getLastSeq() > myRead ? (int) messages.countUnread(c.getId(), myRead, me) : 0;
+            return new ConversationResponse(c.getId(), c.getType(), summaries, last,
+                    unread, receipts, c.getCreatedAt());
         }).toList();
     }
 
@@ -203,5 +219,35 @@ public class ConversationService {
         boolean hasMore = rows.size() > SYNC_LIMIT;
         List<Message> slice = hasMore ? rows.subList(0, SYNC_LIMIT) : rows;
         return Optional.of(new SyncSlice(slice.stream().map(MessageResponse::from).toList(), hasMore));
+    }
+
+    /**
+     * Marca la conversación como leída hasta upToSeq. El puntero nunca retrocede.
+     * Es idempotente: repetirlo o enviar un valor menor no cambia nada ni publica eventos.
+     * @throws ConversationException NOT_FOUND, FORBIDDEN si no participas, INVALID si upToSeq
+     *         es menor que 1 o mayor que el último mensaje existente
+     */
+    @Transactional
+    public ReadResult markRead(UUID me, UUID conversationId, long upToSeq) {
+        requireParticipant(me, conversationId);
+        Conversation conversation = conversations.findById(conversationId)
+                .orElseThrow(() -> new ConversationException(Reason.NOT_FOUND, "La conversación no existe"));
+        if (upToSeq < 1 || upToSeq > conversation.getLastSeq()) {
+            throw new ConversationException(Reason.INVALID,
+                    "upToSeq debe estar entre 1 y el último mensaje de la conversación");
+        }
+
+        boolean advanced = participants.advanceLastRead(conversationId, me, upToSeq) == 1;
+        long current = advanced
+                ? upToSeq
+                : participants.findById(new ParticipantId(conversationId, me))
+                .map(ConversationParticipant::getLastReadSeq).orElse(upToSeq);
+
+        if (advanced) {
+            // Dentro de la transacción: los oyentes AFTER_COMMIT solo lo reciben si se confirma
+            events.publishEvent(new ConversationRead(conversationId, me, current,
+                    participants.findUserIdsByConversation(conversationId)));
+        }
+        return new ReadResult(conversationId, current, advanced);
     }
 }

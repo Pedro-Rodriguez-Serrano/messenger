@@ -32,4 +32,6 @@ public class ConversationParticipant {
     }
 
     public ParticipantId getId() { return id; }
+
+    public long getLastReadSeq() { return lastReadSeq; }
 }

@@ -38,4 +38,7 @@ final class Protocol {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record SyncItem(UUID conversationId, Long afterSeq) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record ReadData(UUID conversationId, Long upToSeq) {}
 }

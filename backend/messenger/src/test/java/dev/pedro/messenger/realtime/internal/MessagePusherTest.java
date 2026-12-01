@@ -4,6 +4,7 @@ import dev.pedro.messenger.conversations.ConversationCreated;
 import dev.pedro.messenger.conversations.ConversationView;
 import dev.pedro.messenger.conversations.MessageSaved;
 import dev.pedro.messenger.conversations.MessageView;
+import dev.pedro.messenger.conversations.ConversationRead;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.socket.TextMessage;
 import org.springframework.web.socket.WebSocketSession;
@@ -64,13 +65,30 @@ class MessagePusherTest {
         WebSocketSession anaTab2 = connect(ana, "a2");
         WebSocketSession pepeTab = connect(pepe, "p1");
         WebSocketSession stranger = connect(luis, "l1");
-        var view = new ConversationView(convId, "direct", List.of(), null, Instant.now());
+        var view = new ConversationView(convId, "direct", List.of(), null, 0, List.of(), Instant.now());
 
         pusher.onConversationCreated(new ConversationCreated(view, List.of(ana, pepe)));
 
         verify(anaTab1).sendMessage(ofType("conversation.new"));
         verify(anaTab2).sendMessage(ofType("conversation.new"));
         verify(pepeTab).sendMessage(ofType("conversation.new"));
+        verify(stranger, never()).sendMessage(any());
+    }
+
+    @Test
+    void readEventSkipsTheOriginButReachesOtherTabsAndParticipants() throws Exception {
+        WebSocketSession origin1 = connect(ana, "a1");
+        WebSocketSession anaOtherTab = connect(ana, "a2");
+        WebSocketSession pepeTab = connect(pepe, "p1");
+        WebSocketSession stranger = connect(luis, "l1");
+
+        origin.set("a1");
+        pusher.onConversationRead(new ConversationRead(convId, ana, 7, List.of(ana, pepe)));
+        origin.clear();
+
+        verify(origin1, never()).sendMessage(any());
+        verify(anaOtherTab).sendMessage(ofType("read"));
+        verify(pepeTab).sendMessage(ofType("read"));
         verify(stranger, never()).sendMessage(any());
     }
 }

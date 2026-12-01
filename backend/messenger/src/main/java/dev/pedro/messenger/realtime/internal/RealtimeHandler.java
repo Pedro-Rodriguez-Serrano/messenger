@@ -4,6 +4,7 @@ import dev.pedro.messenger.conversations.Messaging;
 import dev.pedro.messenger.conversations.MessagingException;
 import dev.pedro.messenger.conversations.SendResult;
 import dev.pedro.messenger.conversations.SyncCursor;
+import dev.pedro.messenger.conversations.ReadResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
@@ -82,6 +83,7 @@ class RealtimeHandler extends TextWebSocketHandler {
             case "ping" -> sender.send(connection, "pong", envelope.id(), Map.of());
             case "message.send" -> onSend(connection, envelope);
             case "sync.request" -> onSync(connection, envelope);
+            case "read.update" -> onRead(connection, envelope);
             default -> fail(connection, envelope.id(), "UNKNOWN_TYPE",
                     "Tipo desconocido: " + envelope.type());
         }
@@ -157,6 +159,30 @@ class RealtimeHandler extends TextWebSocketHandler {
         sender.send(connection, "error", replyTo, Map.of("code", code, "message", message));
         if (connection.errors().incrementAndGet() > MAX_ERRORS) {
             Connection.close(connection.session(), Protocol.TOO_MANY);
+        }
+    }
+
+    private void onRead(Connection connection, Protocol.Envelope envelope) {
+        Protocol.ReadData data = parse(envelope, Protocol.ReadData.class);
+        if (data == null || data.conversationId() == null
+                || data.upToSeq() == null || data.upToSeq() < 1) {
+            fail(connection, envelope.id(), "INVALID",
+                    "read.update requiere conversationId y upToSeq >= 1");
+            return;
+        }
+
+        origin.set(connection.id()); // esta conexión recibe read.ack, no read
+        try {
+            ReadResult result = messaging.markRead(connection.userId(), data.conversationId(), data.upToSeq());
+            sender.send(connection, "read.ack", envelope.id(),
+                    Map.of("conversationId", result.conversationId(), "upToSeq", result.lastReadSeq()));
+        } catch (MessagingException e) {
+            fail(connection, envelope.id(), e.reason().name(), e.getMessage());
+        } catch (Exception e) {
+            log.error("Error marcando como leído", e);
+            fail(connection, envelope.id(), "INTERNAL", "Error interno");
+        } finally {
+            origin.clear();
         }
     }
 

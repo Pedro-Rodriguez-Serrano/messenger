@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import dev.pedro.messenger.conversations.ReadResult;
 
 /** Fachada pública: traduce entre la API del módulo y su servicio interno. */
 @Service
@@ -48,5 +49,14 @@ public class MessagingService implements Messaging {
 
     private static MessagingException translate(ConversationException e) {
         return new MessagingException(MessagingException.Reason.valueOf(e.reason().name()), e.getMessage());
+    }
+
+    @Override
+    public ReadResult markRead(UUID userId, UUID conversationId, long upToSeq) {
+        try {
+            return service.markRead(userId, conversationId, upToSeq);
+        } catch (ConversationException e) {
+            throw translate(e);
+        }
     }
 }

@@ -18,4 +18,11 @@ public interface Messaging {
      * Las conversaciones donde el usuario no participa se omiten sin error.
      */
     List<ConversationSync> sync(UUID userId, List<SyncCursor> cursors);
+
+    /**
+     * Marca la conversación como leída hasta upToSeq. El puntero nunca retrocede.
+     * @throws MessagingException FORBIDDEN si no participas, NOT_FOUND, INVALID si upToSeq
+     *         es menor que 1 o mayor que el último mensaje
+     */
+    ReadResult markRead(UUID userId, UUID conversationId, long upToSeq);
 }

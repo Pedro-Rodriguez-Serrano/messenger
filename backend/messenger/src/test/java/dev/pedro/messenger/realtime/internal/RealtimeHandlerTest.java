@@ -5,6 +5,7 @@ import dev.pedro.messenger.conversations.Messaging;
 import dev.pedro.messenger.conversations.MessagingException;
 import dev.pedro.messenger.conversations.MessagingException.Reason;
 import dev.pedro.messenger.conversations.SendResult;
+import dev.pedro.messenger.conversations.ReadResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -141,5 +142,42 @@ class RealtimeHandlerTest {
 
         assertThat(data(lastFrame()).get("code")).isEqualTo("RATE_LIMITED");
         verify(messaging, times(MessageRateLimiter.MAX)).send(any(), any(), any(), anyString());
+    }
+
+    private String readJson(long upToSeq) {
+        return """
+            {"v":1,"type":"read.update","id":"%s",
+             "data":{"conversationId":"%s","upToSeq":%d}}
+            """.formatted(requestId, convId, upToSeq);
+    }
+
+    @Test
+    void readUpdateAcknowledgesTheEffectivePointer() throws Exception {
+        when(messaging.markRead(ana, convId, 7)).thenReturn(new ReadResult(convId, 9, false));
+
+        receive(readJson(7));
+
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("read.ack");
+        assertThat(frame.get("replyTo")).isEqualTo(requestId.toString());
+        assertThat(((Number) data(frame).get("upToSeq")).longValue()).isEqualTo(9);
+    }
+
+    @Test
+    void readUpdateWithInvalidSeqIsRejectedBeforeReachingMessaging() throws Exception {
+        receive(readJson(0));
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("INVALID");
+        verify(messaging, never()).markRead(any(), any(), anyLong());
+    }
+
+    @Test
+    void readUpdateBusinessErrorsBecomeErrorFrames() throws Exception {
+        when(messaging.markRead(any(), any(), anyLong()))
+                .thenThrow(new MessagingException(Reason.FORBIDDEN, "No eres participante"));
+
+        receive(readJson(3));
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("FORBIDDEN");
     }
 }

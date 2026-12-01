@@ -7,4 +7,5 @@ import java.util.UUID;
 
 /** Una conversación, tal como la ven otros módulos. Mismos campos que el esquema Conversation del contrato. */
 public record ConversationView(UUID id, String type, List<UserSummary> participants,
-                               MessageView lastMessage, Instant createdAt) {}
+                               MessageView lastMessage, int unreadCount,
+                               List<ReadReceipt> readReceipts, Instant createdAt) {}
