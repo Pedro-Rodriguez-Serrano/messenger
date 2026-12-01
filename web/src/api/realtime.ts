@@ -38,6 +38,17 @@ interface PendingRequest {
   timer: ReturnType<typeof setTimeout>
 }
 
+export interface ReadEvent {
+  conversationId: string
+  userId: string
+  upToSeq: number
+}
+
+export interface ReadAck {
+  conversationId: string
+  upToSeq: number
+}
+
 const WS_URL = BASE_URL.replace(/^http/, 'ws') + '/ws'
 const PROTOCOL_VERSION = 1
 const PING_MS = 25_000
@@ -60,6 +71,7 @@ export class RealtimeError extends Error {
 /** Cliente WebSocket con reconexión. Contrato: docs/api/realtime-events.md */
 export class RealtimeClient {
   private readonly token: string
+  private readonly userId: string
   private readonly onUnauthorized: () => void
 
   private socket: WebSocket | null = null
@@ -74,10 +86,12 @@ export class RealtimeClient {
   private readonly stateListeners = new Set<() => void>()
   private readonly openListeners = new Set<() => void>()
   private readonly messageListeners = new Set<(message: Message) => void>()
+  private readonly readListeners = new Set<(event: ReadEvent) => void>()
   private readonly conversationListeners = new Set<(conversation: Conversation) => void>()
 
-  constructor(token: string, onUnauthorized: () => void) {
+  constructor(token: string, userId: string, onUnauthorized: () => void) {
     this.token = token
+    this.userId = userId
     this.onUnauthorized = onUnauthorized
   }
 
@@ -106,6 +120,14 @@ export class RealtimeClient {
     this.messageListeners.add(listener)
     return () => {
       this.messageListeners.delete(listener)
+    }
+  }
+
+  /** Avisa de que alguien ha leído, incluido el propio usuario (en otra pestaña o en esta). */
+  onRead = (listener: (event: ReadEvent) => void): Unsubscribe => {
+    this.readListeners.add(listener)
+    return () => {
+      this.readListeners.delete(listener)
     }
   }
 
@@ -148,6 +170,18 @@ export class RealtimeClient {
     const ack = await this.request<AckData>('message.send', { conversationId, clientId, content })
     this.emitMessage(ack.message)
     return ack
+  }
+
+  /** read.update: resuelve con el valor efectivo del puntero y avisa a los oyentes locales. */
+  async markRead(conversationId: string, upToSeq: number): Promise<ReadAck> {
+    const ack = await this.request<ReadAck>('read.update', { conversationId, upToSeq })
+    // El servidor no devuelve a quien lo envió su propio "read": lo emitimos nosotros
+    this.emitRead({ conversationId, userId: this.userId, upToSeq: ack.upToSeq })
+    return ack
+  }
+
+  private emitRead(event: ReadEvent) {
+    this.readListeners.forEach((listener) => listener(event))
   }
 
   /** sync.request: devuelve los mensajes posteriores a cada cursor. */
@@ -267,6 +301,12 @@ export class RealtimeClient {
     if (frame.type === 'conversation.new') {
       const conversation = (frame.data as { conversation?: Conversation } | undefined)?.conversation
       if (conversation) this.conversationListeners.forEach((listener) => listener(conversation))
+    }
+    if (frame.type === 'read') {
+      const data = frame.data as Partial<ReadEvent> | undefined
+      if (data?.conversationId && data.userId && typeof data.upToSeq === 'number') {
+        this.emitRead({ conversationId: data.conversationId, userId: data.userId, upToSeq: data.upToSeq })
+      }
     }
     // Los tipos desconocidos se ignoran, como pide el contrato
   }
