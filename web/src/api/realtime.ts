@@ -1,5 +1,5 @@
 import { ApiError, BASE_URL, request } from './http'
-import type { Message } from './conversations'
+import type { Conversation, Message } from './conversations'
 
 export type ConnectionState = 'connecting' | 'open' | 'closed'
 type Unsubscribe = () => void
@@ -74,6 +74,7 @@ export class RealtimeClient {
   private readonly stateListeners = new Set<() => void>()
   private readonly openListeners = new Set<() => void>()
   private readonly messageListeners = new Set<(message: Message) => void>()
+  private readonly conversationListeners = new Set<(conversation: Conversation) => void>()
 
   constructor(token: string, onUnauthorized: () => void) {
     this.token = token
@@ -105,6 +106,14 @@ export class RealtimeClient {
     this.messageListeners.add(listener)
     return () => {
       this.messageListeners.delete(listener)
+    }
+  }
+
+  /** Avisa cuando alguien abre una conversación contigo (evento conversation.new). */
+  onConversation = (listener: (conversation: Conversation) => void): Unsubscribe => {
+    this.conversationListeners.add(listener)
+    return () => {
+      this.conversationListeners.delete(listener)
     }
   }
 
@@ -254,6 +263,10 @@ export class RealtimeClient {
     if (frame.type === 'message.new') {
       const data = frame.data as { message?: Message } | undefined
       if (data?.message) this.emitMessage(data.message)
+    }
+    if (frame.type === 'conversation.new') {
+      const conversation = (frame.data as { conversation?: Conversation } | undefined)?.conversation
+      if (conversation) this.conversationListeners.forEach((listener) => listener(conversation))
     }
     // Los tipos desconocidos se ignoran, como pide el contrato
   }
