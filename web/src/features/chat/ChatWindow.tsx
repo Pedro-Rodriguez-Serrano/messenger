@@ -1,28 +1,34 @@
 import { useEffect, useRef, useState, type SyntheticEvent } from 'react'
 import type { Conversation } from '../../api/conversations'
 import { useAuth } from '../auth/useAuth'
+import { StatusDot } from '../presence/StatusDot'
+import { usePresence } from '../presence/usePresence'
 import { useChat } from './useChat'
+import { useTypingIndicator } from './useTypingIndicator'
+import { useTypingNotifier } from './useTypingNotifier'
 
 const time = (iso: string) =>
     new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
 export function ChatWindow({ conversation }: { conversation: Conversation }) {
     const { user } = useAuth()
+    const { statusOf } = usePresence()
     const { messages, pending, hasOlder, connected, loading, error, send, retry, discard, loadOlder } =
         useChat(conversation.id)
+    const typingIds = useTypingIndicator(conversation.id)
+    const { typed, stop } = useTypingNotifier(conversation.id)
     const [text, setText] = useState('')
     const listRef = useRef<HTMLDivElement>(null)
 
     const names = new Map(conversation.participants.map((p) => [p.id, p.displayName]))
-    const title = conversation.participants
-        .filter((p) => p.id !== user?.id)
-        .map((p) => p.displayName)
-        .join(', ')
+    const others = conversation.participants.filter((p) => p.id !== user?.id)
+    const title = others.map((p) => p.displayName).join(', ')
+    const typingNames = typingIds.map((id) => names.get(id) ?? 'Alguien')
 
     // "Visto": hasta qué seq han leído todos los demás (en un chat directo, el otro)
-    const others = conversation.readReceipts.filter((r) => r.userId !== user?.id)
+    const otherReceipts = conversation.readReceipts.filter((r) => r.userId !== user?.id)
     const seenUpTo =
-        others.length === 0 ? 0 : Math.min(...others.map((r) => r.lastReadSeq))
+        otherReceipts.length === 0 ? 0 : Math.min(...otherReceipts.map((r) => r.lastReadSeq))
     // Se marca solo el último mensaje mío que ya ha sido visto
     const lastSeenMine = [...messages]
         .reverse()
@@ -41,13 +47,17 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
         e.preventDefault()
         const content = text.trim()
         if (!content) return
+        stop() // enviar equivale a dejar de escribir
         send(content)
         setText('')
     }
 
     return (
         <section>
-            <h2>{title || 'Conversación'}</h2>
+            <h2>
+                {others.length === 1 && <StatusDot status={statusOf(others[0].id)} />}
+                {title || 'Conversación'}
+            </h2>
             {error && <p role="alert">{error}</p>}
             {!connected && <p role="status">Sin conexión en tiempo real. Reconectando…</p>}
 
@@ -88,12 +98,24 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
                 ))}
             </div>
 
+            {/* Siempre ocupa su línea para que el chat no salte cuando aparece el aviso */}
+            <p role="status" style={{ minHeight: '1.4em', margin: '4px 0' }}>
+                {typingNames.length > 0 && (
+                    <small>
+                        {typingNames.join(' y ')} {typingNames.length === 1 ? 'está' : 'están'} escribiendo…
+                    </small>
+                )}
+            </p>
+
             <form onSubmit={onSubmit}>
                 <input
                     placeholder="Escribe un mensaje"
                     value={text}
                     maxLength={2000}
-                    onChange={(e) => setText(e.target.value)}
+                    onChange={(e) => {
+                        setText(e.target.value)
+                        typed(e.target.value)
+                    }}
                 />
                 <button disabled={!text.trim()}>Enviar</button>
             </form>

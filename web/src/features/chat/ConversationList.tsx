@@ -1,5 +1,7 @@
 import type { Conversation } from '../../api/conversations'
 import { useAuth } from '../auth/useAuth'
+import { StatusDot } from '../presence/StatusDot'
+import { usePresence } from '../presence/usePresence'
 
 interface Props {
     conversations: Conversation[]
@@ -9,6 +11,7 @@ interface Props {
 
 export function ConversationList({ conversations, selectedId, onSelect }: Props) {
     const { user } = useAuth()
+    const { statusOf } = usePresence()
 
     return (
         <section>
@@ -27,6 +30,7 @@ export function ConversationList({ conversations, selectedId, onSelect }: Props)
                     return (
                         <li key={c.id}>
                             <button onClick={() => onSelect(c.id)}>
+                                {others.length === 1 && <StatusDot status={statusOf(others[0].id)} />}
                                 {c.id === selectedId || unread > 0 ? <strong>{name}</strong> : name}
                                 {unread > 0 && <strong> ({unread})</strong>}
                             </button>

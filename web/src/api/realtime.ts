@@ -49,6 +49,31 @@ export interface ReadAck {
   upToSeq: number
 }
 
+export type ChosenStatus = 'online' | 'busy' | 'away' | 'invisible'
+export type VisibleStatus = 'online' | 'busy' | 'away' | 'offline'
+
+export interface PresenceItem {
+  userId: string
+  status: VisibleStatus
+}
+
+export interface PresenceSnapshot {
+  own: ChosenStatus
+  presences: PresenceItem[]
+}
+
+/** Para el propio usuario, status es lo que eligió (puede ser 'invisible'). */
+export interface PresenceEvent {
+  userId: string
+  status: ChosenStatus | VisibleStatus
+}
+
+export interface TypingEvent {
+  conversationId: string
+  userId: string
+  active: boolean
+}
+
 const WS_URL = BASE_URL.replace(/^http/, 'ws') + '/ws'
 const PROTOCOL_VERSION = 1
 const PING_MS = 25_000
@@ -88,6 +113,9 @@ export class RealtimeClient {
   private readonly messageListeners = new Set<(message: Message) => void>()
   private readonly readListeners = new Set<(event: ReadEvent) => void>()
   private readonly conversationListeners = new Set<(conversation: Conversation) => void>()
+  private readonly presenceListeners = new Set<(event: PresenceEvent) => void>()
+  private readonly snapshotListeners = new Set<(snapshot: PresenceSnapshot) => void>()
+  private readonly typingListeners = new Set<(event: TypingEvent) => void>()
 
   constructor(token: string, userId: string, onUnauthorized: () => void) {
     this.token = token
@@ -139,6 +167,30 @@ export class RealtimeClient {
     }
   }
 
+  /** Avisa de cada cambio de estado, incluido el propio (en otra pestaña o en esta). */
+  onPresence = (listener: (event: PresenceEvent) => void): Unsubscribe => {
+    this.presenceListeners.add(listener)
+    return () => {
+      this.presenceListeners.delete(listener)
+    }
+  }
+
+  /** Avisa de cada foto de presencia: la automática al conectar y las pedidas con syncPresence. */
+  onSnapshot = (listener: (snapshot: PresenceSnapshot) => void): Unsubscribe => {
+    this.snapshotListeners.add(listener)
+    return () => {
+      this.snapshotListeners.delete(listener)
+    }
+  }
+
+  /** Avisa de que alguien empieza o deja de escribir. */
+  onTyping = (listener: (event: TypingEvent) => void): Unsubscribe => {
+    this.typingListeners.add(listener)
+    return () => {
+      this.typingListeners.delete(listener)
+    }
+  }
+
   // ---------- ciclo de vida ----------
 
   start() {
@@ -178,6 +230,35 @@ export class RealtimeClient {
     // El servidor no devuelve a quien lo envió su propio "read": lo emitimos nosotros
     this.emitRead({ conversationId, userId: this.userId, upToSeq: ack.upToSeq })
     return ack
+  }
+
+  /** presence.update: cambia mi estado. Resuelve con el estado aplicado. */
+  async setStatus(status: ChosenStatus): Promise<ChosenStatus> {
+    const ack = await this.request<{ status: ChosenStatus }>('presence.update', { status })
+    return ack.status
+  }
+
+  /** presence.sync: pide una foto del estado de mis amigos y avisa a los oyentes. */
+  async syncPresence(): Promise<PresenceSnapshot> {
+    const snapshot = await this.request<PresenceSnapshot>('presence.sync', {})
+    this.snapshotListeners.forEach((listener) => listener(snapshot))
+    return snapshot
+  }
+
+  /** typing.start y typing.stop son efímeros y no tienen respuesta. Sin conexión, se ignoran. */
+  typingStart(conversationId: string) {
+    this.sendEphemeral('typing.start', { conversationId })
+  }
+
+  typingStop(conversationId: string) {
+    this.sendEphemeral('typing.stop', { conversationId })
+  }
+
+  private sendEphemeral(type: string, data: unknown) {
+    const socket = this.socket
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ v: PROTOCOL_VERSION, type, data }))
+    }
   }
 
   private emitRead(event: ReadEvent) {
@@ -306,6 +387,32 @@ export class RealtimeClient {
       const data = frame.data as Partial<ReadEvent> | undefined
       if (data?.conversationId && data.userId && typeof data.upToSeq === 'number') {
         this.emitRead({ conversationId: data.conversationId, userId: data.userId, upToSeq: data.upToSeq })
+      }
+    }
+    if (frame.type === 'presence.snapshot') {
+      const snapshot = frame.data as PresenceSnapshot | undefined
+      if (snapshot && Array.isArray(snapshot.presences)) {
+        this.snapshotListeners.forEach((listener) => listener(snapshot))
+      }
+    }
+
+    if (frame.type === 'presence') {
+      const data = frame.data as Partial<PresenceEvent> | undefined
+      if (data?.userId && data.status) {
+        const event: PresenceEvent = { userId: data.userId, status: data.status }
+        this.presenceListeners.forEach((listener) => listener(event))
+      }
+    }
+
+    if (frame.type === 'typing') {
+      const data = frame.data as Partial<TypingEvent> | undefined
+      if (data?.conversationId && data.userId && typeof data.active === 'boolean') {
+        const event: TypingEvent = {
+          conversationId: data.conversationId,
+          userId: data.userId,
+          active: data.active,
+        }
+        this.typingListeners.forEach((listener) => listener(event))
       }
     }
     // Los tipos desconocidos se ignoran, como pide el contrato
