@@ -250,4 +250,11 @@ public class ConversationService {
         }
         return new ReadResult(conversationId, current, advanced);
     }
+
+    /** Ids de los participantes. Exige que quien pregunta sea uno de ellos. */
+    @Transactional(readOnly = true)
+    public List<UUID> participantIds(UUID me, UUID conversationId) {
+        requireParticipant(me, conversationId);
+        return participants.findUserIdsByConversation(conversationId);
+    }
 }

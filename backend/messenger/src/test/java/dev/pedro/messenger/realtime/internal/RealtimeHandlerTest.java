@@ -6,6 +6,13 @@ import dev.pedro.messenger.conversations.MessagingException;
 import dev.pedro.messenger.conversations.MessagingException.Reason;
 import dev.pedro.messenger.conversations.SendResult;
 import dev.pedro.messenger.conversations.ReadResult;
+import dev.pedro.messenger.presence.ChosenStatus;
+import dev.pedro.messenger.presence.Presence;
+import dev.pedro.messenger.presence.PresenceSnapshot;
+import dev.pedro.messenger.presence.PresenceStatus;
+import org.springframework.web.socket.CloseStatus;
+import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -26,15 +33,19 @@ class RealtimeHandlerTest {
     private final ObjectMapper mapper = JsonMapper.builder().build();
     private final ConnectionRegistry registry = new ConnectionRegistry();
     private final Messaging messaging = mock(Messaging.class);
+    private final Presence presence = mock(Presence.class);
+    private final TypingLimiter typing = new TypingLimiter();
     private final MessageRateLimiter limiter = new MessageRateLimiter();
     private final RealtimeHandler handler = new RealtimeHandler(registry, new EventSender(mapper),
-            limiter, new OriginTracker(), messaging, mapper);
+            limiter, new OriginTracker(), messaging, presence, typing, mapper);
     private final WebSocketSession session = mock(WebSocketSession.class);
 
     private final UUID ana = UUID.randomUUID();
+    private final UUID pepe = UUID.randomUUID();
     private final UUID convId = UUID.randomUUID();
     private final UUID clientId = UUID.randomUUID();
     private final UUID requestId = UUID.randomUUID();
+
 
     @BeforeEach
     void connect() {
@@ -179,5 +190,125 @@ class RealtimeHandlerTest {
         receive(readJson(3));
 
         assertThat(data(lastFrame()).get("code")).isEqualTo("FORBIDDEN");
+    }
+
+    private static TextMessage containing(String... fragments) {
+        return argThat(m -> Arrays.stream(fragments).allMatch(f -> m.getPayload().contains(f)));
+    }
+
+    private WebSocketSession connectPepe() {
+        WebSocketSession pepeSession = mock(WebSocketSession.class);
+        when(pepeSession.getId()).thenReturn("p1");
+        registry.add(new Connection(pepe, pepeSession));
+        return pepeSession;
+    }
+
+    private String typingJson(String type) {
+        return "{\"v\":1,\"type\":\"" + type + "\",\"data\":{\"conversationId\":\"" + convId + "\"}}";
+    }
+
+    // ---------- presencia ----------
+
+    @Test
+    void openingAConnectionAnnouncesPresenceAndSendsTheSnapshot() throws Exception {
+        WebSocketSession fresh = mock(WebSocketSession.class);
+        when(fresh.getId()).thenReturn("s2");
+        when(fresh.getAttributes()).thenReturn(Map.of("userId", ana));
+        when(presence.snapshotFor(ana)).thenReturn(new PresenceSnapshot(ChosenStatus.ONLINE, Map.of()));
+
+        handler.afterConnectionEstablished(fresh);
+
+        verify(presence).connected(ana, "s2");
+        verify(fresh).sendMessage(containing("\"type\":\"presence.snapshot\""));
+        assertThat(registry.get("s2")).isNotNull();
+    }
+
+    @Test
+    void closingAConnectionTellsPresence() {
+        handler.afterConnectionClosed(session, CloseStatus.NORMAL);
+
+        verify(presence).disconnected(ana, "s1");
+        assertThat(registry.get("s1")).isNull();
+    }
+
+    @Test
+    void presenceUpdateChangesTheStatusAndAcknowledges() throws Exception {
+        receive("{\"v\":1,\"type\":\"presence.update\",\"id\":\"" + requestId
+                + "\",\"data\":{\"status\":\"busy\"}}");
+
+        verify(presence).setStatus(ana, ChosenStatus.BUSY);
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("presence.ack");
+        assertThat(frame.get("replyTo")).isEqualTo(requestId.toString());
+        assertThat(data(frame).get("status")).isEqualTo("busy");
+    }
+
+    @Test
+    void presenceUpdateRejectsAnUnknownStatus() throws Exception {
+        receive("{\"v\":1,\"type\":\"presence.update\",\"id\":\"" + requestId
+                + "\",\"data\":{\"status\":\"dormido\"}}");
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("INVALID");
+        verify(presence, never()).setStatus(any(), any());
+    }
+
+    @Test
+    void presenceSyncReturnsTheSnapshotWithTheRequestId() throws Exception {
+        when(presence.snapshotFor(ana)).thenReturn(
+                new PresenceSnapshot(ChosenStatus.AWAY, Map.of(pepe, PresenceStatus.ONLINE)));
+
+        receive("{\"v\":1,\"type\":\"presence.sync\",\"id\":\"" + requestId + "\",\"data\":{}}");
+
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("presence.snapshot");
+        assertThat(frame.get("replyTo")).isEqualTo(requestId.toString());
+        assertThat(data(frame).get("own")).isEqualTo("away");
+        assertThat((List<?>) data(frame).get("presences")).hasSize(1);
+    }
+
+    // ---------- está escribiendo ----------
+
+    @Test
+    void typingIsRelayedToTheOtherParticipantsOnly() throws Exception {
+        WebSocketSession pepeSession = connectPepe();
+        when(messaging.participants(ana, convId)).thenReturn(List.of(ana, pepe));
+
+        receive(typingJson("typing.start"));
+
+        verify(pepeSession).sendMessage(containing("\"type\":\"typing\"", "\"active\":true"));
+        verify(session, never()).sendMessage(any());
+    }
+
+    @Test
+    void typingStopIsRelayedAsInactive() throws Exception {
+        WebSocketSession pepeSession = connectPepe();
+        when(messaging.participants(ana, convId)).thenReturn(List.of(ana, pepe));
+
+        receive(typingJson("typing.stop"));
+
+        verify(pepeSession).sendMessage(containing("\"type\":\"typing\"", "\"active\":false"));
+    }
+
+    @Test
+    void typingFromANonParticipantIsIgnoredWithoutAnError() throws Exception {
+        WebSocketSession pepeSession = connectPepe();
+        when(messaging.participants(ana, convId))
+                .thenThrow(new MessagingException(Reason.FORBIDDEN, "No eres participante"));
+
+        receive(typingJson("typing.start"));
+
+        verify(pepeSession, never()).sendMessage(any());
+        verify(session, never()).sendMessage(any()); // ni siquiera un error para quien lo envió
+    }
+
+    @Test
+    void typingStartIsRateLimitedSilently() throws Exception {
+        WebSocketSession pepeSession = connectPepe();
+        when(messaging.participants(ana, convId)).thenReturn(List.of(ana, pepe));
+
+        receive(typingJson("typing.start"));
+        receive(typingJson("typing.start"));
+
+        verify(pepeSession, times(1)).sendMessage(any());
     }
 }

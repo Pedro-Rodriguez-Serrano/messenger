@@ -3,7 +3,7 @@ package dev.pedro.messenger.realtime.internal;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/** Cada 15 s: cierra conexiones sin actividad en 60 s y reinicia contadores. */
+/** Cada 15 s: cierra conexiones sin actividad en 60 s, reinicia contadores y purga limitadores. */
 @Component
 class ConnectionSweeper {
 
@@ -11,10 +11,12 @@ class ConnectionSweeper {
 
     private final ConnectionRegistry registry;
     private final MessageRateLimiter limiter;
+    private final TypingLimiter typingLimiter;
 
-    ConnectionSweeper(ConnectionRegistry registry, MessageRateLimiter limiter) {
+    ConnectionSweeper(ConnectionRegistry registry, MessageRateLimiter limiter, TypingLimiter typingLimiter) {
         this.registry = registry;
         this.limiter = limiter;
+        this.typingLimiter = typingLimiter;
     }
 
     @Scheduled(fixedDelay = 15_000)
@@ -27,5 +29,6 @@ class ConnectionSweeper {
             }
         }
         limiter.purge();
+        typingLimiter.purge();
     }
 }

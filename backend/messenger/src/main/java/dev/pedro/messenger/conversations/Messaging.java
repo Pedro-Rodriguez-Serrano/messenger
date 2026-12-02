@@ -25,4 +25,10 @@ public interface Messaging {
      *         es menor que 1 o mayor que el último mensaje
      */
     ReadResult markRead(UUID userId, UUID conversationId, long upToSeq);
+
+    /**
+     * Ids de los participantes de una conversación.
+     * @throws MessagingException FORBIDDEN si no participas, NOT_FOUND si no existe
+     */
+    List<UUID> participants(UUID userId, UUID conversationId);
 }

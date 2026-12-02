@@ -59,4 +59,13 @@ public class MessagingService implements Messaging {
             throw translate(e);
         }
     }
+
+    @Override
+    public List<UUID> participants(UUID userId, UUID conversationId) {
+        try {
+            return service.participantIds(userId, conversationId);
+        } catch (ConversationException e) {
+            throw translate(e);
+        }
+    }
 }
