@@ -74,6 +74,11 @@ export interface TypingEvent {
   active: boolean
 }
 
+export interface BuzzEvent {
+  conversationId: string
+  userId: string
+}
+
 const WS_URL = BASE_URL.replace(/^http/, 'ws') + '/ws'
 const PROTOCOL_VERSION = 1
 const PING_MS = 25_000
@@ -98,7 +103,7 @@ export class RealtimeClient {
   private readonly token: string
   private readonly userId: string
   private readonly onUnauthorized: () => void
-
+  private readonly buzzListeners = new Set<(event: BuzzEvent) => void>()
   private socket: WebSocket | null = null
   private state: ConnectionState = 'closed'
   // Se incrementa en cada start/stop; invalida las operaciones asíncronas que quedaron a medias
@@ -148,6 +153,14 @@ export class RealtimeClient {
     this.messageListeners.add(listener)
     return () => {
       this.messageListeners.delete(listener)
+    }
+  }
+
+  /** Avisa de que alguien te ha enviado un zumbido. */
+  onBuzz = (listener: (event: BuzzEvent) => void): Unsubscribe => {
+    this.buzzListeners.add(listener)
+    return () => {
+      this.buzzListeners.delete(listener)
     }
   }
 
@@ -252,6 +265,11 @@ export class RealtimeClient {
 
   typingStop(conversationId: string) {
     this.sendEphemeral('typing.stop', { conversationId })
+  }
+
+  /** buzz.send: resuelve cuando el servidor lo acepta. Rechaza con RealtimeError (RATE_LIMITED, FORBIDDEN...). */
+  async sendBuzz(conversationId: string): Promise<void> {
+    await this.request<{ conversationId: string }>('buzz.send', { conversationId })
   }
 
   private sendEphemeral(type: string, data: unknown) {
@@ -413,6 +431,14 @@ export class RealtimeClient {
           active: data.active,
         }
         this.typingListeners.forEach((listener) => listener(event))
+      }
+    }
+
+    if (frame.type === 'buzz') {
+      const data = frame.data as Partial<BuzzEvent> | undefined
+      if (data?.conversationId && data.userId) {
+        const event: BuzzEvent = { conversationId: data.conversationId, userId: data.userId }
+        this.buzzListeners.forEach((listener) => listener(event))
       }
     }
     // Los tipos desconocidos se ignoran, como pide el contrato

@@ -3,6 +3,7 @@ import type { Conversation } from '../../api/conversations'
 import { useAuth } from '../auth/useAuth'
 import { StatusDot } from '../presence/StatusDot'
 import { usePresence } from '../presence/usePresence'
+import { useBuzz } from './useBuzz'
 import { useChat } from './useChat'
 import { useTypingIndicator } from './useTypingIndicator'
 import { useTypingNotifier } from './useTypingNotifier'
@@ -20,6 +21,9 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
     const [text, setText] = useState('')
     const listRef = useRef<HTMLDivElement>(null)
 
+    const lastSeq = messages.length > 0 ? messages[messages.length - 1].seq : 0
+    const buzz = useBuzz(conversation.id, lastSeq)
+
     const names = new Map(conversation.participants.map((p) => [p.id, p.displayName]))
     const others = conversation.participants.filter((p) => p.id !== user?.id)
     const title = others.map((p) => p.displayName).join(', ')
@@ -34,14 +38,26 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
         .reverse()
         .find((m) => m.senderId === user?.id && m.seq <= seenUpTo)
 
-    // Bajar al final cuando llega o se envía un mensaje (no al cargar anteriores)
+    // Líneas de zumbido que van justo después de un mensaje (o al principio, si no había ninguno)
+    const notesAfter = (seq: number) => buzz.notes.filter((n) => n.afterSeq === seq)
+    const renderNote = (n: (typeof buzz.notes)[number]) => (
+        <p key={n.id} style={{ textAlign: 'center', fontStyle: 'italic', margin: '4px 0' }}>
+            <small>
+                {n.userId === user?.id
+                    ? 'Has enviado un zumbido'
+                    : `${names.get(n.userId) ?? 'Alguien'} te ha enviado un zumbido`}
+            </small>
+        </p>
+    )
+
+    // Bajar al final cuando llega o se envía un mensaje, o aparece una línea de zumbido
     const lastKey = pending.length
         ? pending[pending.length - 1].clientId
         : messages[messages.length - 1]?.id
     useEffect(() => {
         const el = listRef.current
         if (el) el.scrollTop = el.scrollHeight
-    }, [lastKey])
+    }, [lastKey, buzz.notes.length])
 
     function onSubmit(e: SyntheticEvent<HTMLFormElement>) {
         e.preventDefault()
@@ -53,7 +69,7 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
     }
 
     return (
-        <section>
+        <section className={buzz.shaking ? 'buzz-shake' : undefined}>
             <h2>
                 {others.length === 1 && <StatusDot status={statusOf(others[0].id)} />}
                 {title || 'Conversación'}
@@ -64,9 +80,11 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
             <div ref={listRef} style={{ height: 360, overflowY: 'auto', border: '1px solid #999', padding: 8 }}>
                 {loading && <p>Cargando mensajes...</p>}
                 {hasOlder && <button onClick={() => void loadOlder()}>Cargar anteriores</button>}
-                {!loading && messages.length === 0 && pending.length === 0 && (
+                {!loading && messages.length === 0 && pending.length === 0 && buzz.notes.length === 0 && (
                     <p>Aún no hay mensajes. ¡Saluda!</p>
                 )}
+
+                {notesAfter(0).map(renderNote)}
 
                 {messages.map((m) => (
                     <div key={m.id}>
@@ -79,6 +97,7 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
                                 <small>✓ Visto</small>
                             </p>
                         )}
+                        {notesAfter(m.seq).map(renderNote)}
                     </div>
                 ))}
 
@@ -106,6 +125,7 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
                     </small>
                 )}
             </p>
+            {buzz.error && <p role="alert">{buzz.error}</p>}
 
             <form onSubmit={onSubmit}>
                 <input
@@ -117,7 +137,10 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
                         typed(e.target.value)
                     }}
                 />
-                <button disabled={!text.trim()}>Enviar</button>
+                <button disabled={!text.trim()}>Enviar</button>{' '}
+                <button type="button" onClick={() => void buzz.send()} disabled={!buzz.canSend}>
+                    {buzz.secondsLeft > 0 ? `Zumbido (${buzz.secondsLeft})` : 'Zumbido'}
+                </button>
             </form>
         </section>
     )

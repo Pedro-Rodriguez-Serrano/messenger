@@ -12,11 +12,14 @@ class ConnectionSweeper {
     private final ConnectionRegistry registry;
     private final MessageRateLimiter limiter;
     private final TypingLimiter typingLimiter;
+    private final BuzzLimiter buzzLimiter;
 
-    ConnectionSweeper(ConnectionRegistry registry, MessageRateLimiter limiter, TypingLimiter typingLimiter) {
+    ConnectionSweeper(ConnectionRegistry registry, MessageRateLimiter limiter,
+                      TypingLimiter typingLimiter, BuzzLimiter buzzLimiter) {
         this.registry = registry;
         this.limiter = limiter;
         this.typingLimiter = typingLimiter;
+        this.buzzLimiter = buzzLimiter;
     }
 
     @Scheduled(fixedDelay = 15_000)
@@ -30,5 +33,6 @@ class ConnectionSweeper {
         }
         limiter.purge();
         typingLimiter.purge();
+        buzzLimiter.purge();
     }
 }

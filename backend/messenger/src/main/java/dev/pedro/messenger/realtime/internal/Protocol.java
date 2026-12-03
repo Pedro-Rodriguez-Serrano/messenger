@@ -16,7 +16,7 @@ final class Protocol {
     static final int MAX_CONTENT_CHARS = 2000;
     static final int MAX_SYNC_CONVERSATIONS = 50;
     static final long TYPING_MIN_INTERVAL_MS = 2_000;
-
+    static final long BUZZ_MIN_INTERVAL_MS = 10_000;
     static final CloseStatus UNAUTHORIZED = new CloseStatus(4401, "ticket invalido");
     static final CloseStatus IDLE = new CloseStatus(4408, "inactividad");
     static final CloseStatus REPLACED = new CloseStatus(4409, "sustituida");
@@ -54,6 +54,9 @@ final class Protocol {
 
     @JsonIgnoreProperties(ignoreUnknown = true)
     record TypingData(UUID conversationId) {}
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record BuzzData(UUID conversationId) {}
 
     record PresenceItem(UUID userId, String status) {}
 

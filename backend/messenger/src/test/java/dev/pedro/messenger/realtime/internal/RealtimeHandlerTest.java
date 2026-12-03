@@ -36,8 +36,9 @@ class RealtimeHandlerTest {
     private final Presence presence = mock(Presence.class);
     private final TypingLimiter typing = new TypingLimiter();
     private final MessageRateLimiter limiter = new MessageRateLimiter();
+    private final BuzzLimiter buzz = new BuzzLimiter();
     private final RealtimeHandler handler = new RealtimeHandler(registry, new EventSender(mapper),
-            limiter, new OriginTracker(), messaging, presence, typing, mapper);
+            limiter, new OriginTracker(), messaging, presence, typing, buzz, mapper);
     private final WebSocketSession session = mock(WebSocketSession.class);
 
     private final UUID ana = UUID.randomUUID();
@@ -310,5 +311,58 @@ class RealtimeHandlerTest {
         receive(typingJson("typing.start"));
 
         verify(pepeSession, times(1)).sendMessage(any());
+    }
+
+    // ---------- zumbido ----------
+
+    private String buzzJson() {
+        return "{\"v\":1,\"type\":\"buzz.send\",\"id\":\"" + requestId
+                + "\",\"data\":{\"conversationId\":\"" + convId + "\"}}";
+    }
+
+    @Test
+    void buzzIsRelayedToTheOtherParticipantsAndAcknowledged() throws Exception {
+        WebSocketSession pepeSession = connectPepe();
+        when(messaging.participants(ana, convId)).thenReturn(List.of(ana, pepe));
+
+        receive(buzzJson());
+
+        verify(pepeSession).sendMessage(containing("\"type\":\"buzz\"", "\"userId\":\"" + ana + "\""));
+        verify(session, times(1)).sendMessage(any()); // quien lo envía solo recibe el ack
+        var frame = lastFrame();
+        assertThat(frame.get("type")).isEqualTo("buzz.ack");
+        assertThat(frame.get("replyTo")).isEqualTo(requestId.toString());
+    }
+
+    @Test
+    void buzzFromANonParticipantIsRejected() throws Exception {
+        WebSocketSession pepeSession = connectPepe();
+        when(messaging.participants(ana, convId))
+                .thenThrow(new MessagingException(Reason.FORBIDDEN, "No eres participante"));
+
+        receive(buzzJson());
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("FORBIDDEN");
+        verify(pepeSession, never()).sendMessage(any());
+    }
+
+    @Test
+    void secondBuzzRightAfterIsRateLimited() throws Exception {
+        WebSocketSession pepeSession = connectPepe();
+        when(messaging.participants(ana, convId)).thenReturn(List.of(ana, pepe));
+
+        receive(buzzJson());
+        receive(buzzJson());
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("RATE_LIMITED");
+        verify(pepeSession, times(1)).sendMessage(any());
+    }
+
+    @Test
+    void buzzWithoutAConversationIsInvalid() throws Exception {
+        receive("{\"v\":1,\"type\":\"buzz.send\",\"id\":\"" + requestId + "\",\"data\":{}}");
+
+        assertThat(data(lastFrame()).get("code")).isEqualTo("INVALID");
+        verify(messaging, never()).participants(any(), any());
     }
 }

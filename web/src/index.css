@@ -109,3 +109,26 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+@keyframes buzz-shake {
+  0%, 100% { transform: translate(0, 0); }
+  10% { transform: translate(-8px, 2px) rotate(-0.5deg); }
+  20% { transform: translate(8px, -2px) rotate(0.5deg); }
+  30% { transform: translate(-7px, 3px); }
+  40% { transform: translate(7px, -3px); }
+  50% { transform: translate(-6px, 2px) rotate(-0.4deg); }
+  60% { transform: translate(6px, -2px) rotate(0.4deg); }
+  70% { transform: translate(-4px, 1px); }
+  80% { transform: translate(4px, -1px); }
+  90% { transform: translate(-2px, 0); }
+}
+
+.buzz-shake {
+  animation: buzz-shake 0.9s ease-in-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .buzz-shake {
+    animation: none;
+  }
+}

@@ -29,6 +29,7 @@ class RealtimeHandler extends TextWebSocketHandler {
     private static final Logger log = LoggerFactory.getLogger(RealtimeHandler.class);
     private static final int MAX_ERRORS = 20; // por ventana de 15 s (la reinicia el barrendero)
 
+    private final BuzzLimiter buzz;
     private final ConnectionRegistry registry;
     private final EventSender sender;
     private final MessageRateLimiter limiter;
@@ -40,7 +41,7 @@ class RealtimeHandler extends TextWebSocketHandler {
 
     RealtimeHandler(ConnectionRegistry registry, EventSender sender, MessageRateLimiter limiter,
                     OriginTracker origin, Messaging messaging, Presence presence,
-                    TypingLimiter typing, ObjectMapper mapper) {
+                    TypingLimiter typing, BuzzLimiter buzz, ObjectMapper mapper) {
         this.registry = registry;
         this.sender = sender;
         this.limiter = limiter;
@@ -48,6 +49,7 @@ class RealtimeHandler extends TextWebSocketHandler {
         this.messaging = messaging;
         this.presence = presence;
         this.typing = typing;
+        this.buzz = buzz;
         this.mapper = mapper;
     }
 
@@ -110,6 +112,7 @@ class RealtimeHandler extends TextWebSocketHandler {
             case "presence.sync" -> onPresenceSync(connection, envelope);
             case "typing.start" -> onTyping(connection, envelope, true);
             case "typing.stop" -> onTyping(connection, envelope, false);
+            case "buzz.send" -> onBuzz(connection, envelope);
             default -> fail(connection, envelope.id(), "UNKNOWN_TYPE",
                     "Tipo desconocido: " + envelope.type());
         }
@@ -252,6 +255,46 @@ class RealtimeHandler extends TextWebSocketHandler {
                 sender.send(target, "typing", null, payload);
             }
         }
+    }
+
+    /**
+     * Zumbido: se retransmite a los demás participantes y no se guarda.
+     * Primero se comprueba que quien lo envía participa, y después el límite de uno cada 10 s.
+     */
+    private void onBuzz(Connection connection, Protocol.Envelope envelope) {
+        Protocol.BuzzData data = parse(envelope, Protocol.BuzzData.class);
+        if (data == null || data.conversationId() == null) {
+            fail(connection, envelope.id(), "INVALID", "buzz.send requiere conversationId");
+            return;
+        }
+        UUID userId = connection.userId();
+
+        List<UUID> participantIds;
+        try {
+            participantIds = messaging.participants(userId, data.conversationId());
+        } catch (MessagingException e) {
+            fail(connection, envelope.id(), e.reason().name(), e.getMessage());
+            return;
+        } catch (Exception e) {
+            log.error("Error comprobando participantes para el zumbido", e);
+            fail(connection, envelope.id(), "INTERNAL", "Error interno");
+            return;
+        }
+
+        if (!buzz.allow(userId, data.conversationId())) {
+            fail(connection, envelope.id(), "RATE_LIMITED",
+                    "Solo puedes enviar un zumbido cada 10 segundos");
+            return;
+        }
+
+        Map<String, Object> payload = Map.of("conversationId", data.conversationId(), "userId", userId);
+        for (UUID participant : participantIds) {
+            if (participant.equals(userId)) continue;
+            for (Connection target : registry.of(participant)) {
+                sender.send(target, "buzz", null, payload);
+            }
+        }
+        sender.send(connection, "buzz.ack", envelope.id(), Map.of("conversationId", data.conversationId()));
     }
 
     private Protocol.PresenceSnapshotData snapshotData(UUID userId) {
