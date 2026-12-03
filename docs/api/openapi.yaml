@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Messenger API
-  version: 1.3.0
+  version: 1.5.0
   description: API del messenger. Módulos incluidos identidad (registro, login, usuario actual) y contactos (amigos y solicitudes).
 
 servers:
@@ -44,6 +44,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 
   /api/v1/auth/login:
     post:
@@ -71,6 +73,62 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/auth/refresh:
+    post:
+      tags: [auth]
+      operationId: refresh
+      summary: Renueva la sesión con un token de refresco
+      description: >
+        Cambia un token de refresco por un token de acceso nuevo y un token de refresco nuevo.
+        El token de refresco es de un solo uso (rotación): el anterior deja de valer.
+        Si se presenta un token que ya se usó, se asume robo o reintento tardío y se revoca
+        toda la familia de tokens de esa sesión.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Sesión renovada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          description: Token de refresco inválido, caducado o ya usado
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Cierra la sesión revocando su token de refresco
+      description: >
+        Idempotente: si el token no existe o ya estaba revocado, también responde 204.
+        Revoca toda la familia de tokens de esa sesión.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '204':
+          description: Sesión cerrada
+        '400':
+          $ref: '#/components/responses/ValidationError'
 
   /api/v1/users/me:
     get:
@@ -86,6 +144,33 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+    patch:
+      tags: [auth]
+      operationId: updateCurrentUser
+      summary: Edita el nombre visible y el mensaje personal
+      description: >
+        Los campos que no se envían no cambian. Un personalMessage vacío ("") lo borra.
+        El avatar no se edita aquí: subir fotos requiere almacenamiento de archivos.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateProfileRequest'
+      responses:
+        '200':
+          description: Usuario actualizado
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/ValidationError'
         '401':
           $ref: '#/components/responses/Unauthorized'
 
@@ -424,6 +509,48 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
 
+  /api/v1/conversations/{conversationId}/read:
+    post:
+      tags: [conversations]
+      operationId: markConversationRead
+      summary: Marca la conversación como leída hasta un seq
+      description: >
+        Mueve tu puntero de lectura. Nunca retrocede: repetirlo o enviar un valor menor
+        no cambia nada. upToSeq no puede ser mayor que el último mensaje de la conversación.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ConversationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MarkReadRequest'
+      responses:
+        '200':
+          description: Valor efectivo del puntero de lectura
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReadState'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: No eres participante de esta conversación
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: La conversación no existe
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+
   /api/v1/realtime/tickets:
     post:
       tags: [realtime]
@@ -481,6 +608,17 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: Demasiados intentos; espera antes de reintentar
+      headers:
+        Retry-After:
+          description: Segundos hasta que se puede reintentar
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
 
   schemas:
     RegisterRequest:
@@ -522,10 +660,13 @@ components:
 
     AuthResponse:
       type: object
-      required: [accessToken, tokenType, expiresIn, user]
+      required: [accessToken, refreshToken, tokenType, expiresIn, user]
       properties:
         accessToken:
           type: string
+        refreshToken:
+          type: string
+          description: Token opaco de un solo uso para pedir otro par de tokens. Dura 30 días.
         tokenType:
           type: string
           example: Bearer
@@ -646,7 +787,7 @@ components:
 
     Conversation:
       type: object
-      required: [id, type, participants, createdAt]
+      required: [id, type, participants, unreadCount, readReceipts, createdAt]
       properties:
         id:
           type: string
@@ -663,6 +804,14 @@ components:
           allOf:
             - $ref: '#/components/schemas/Message'
           nullable: true
+        unreadCount:
+          type: integer
+          description: Mensajes de otros con seq posterior a tu puntero de lectura
+        readReceipts:
+          type: array
+          description: Hasta dónde ha leído cada participante, incluido tú
+          items:
+            $ref: '#/components/schemas/ReadReceipt'
         createdAt:
           type: string
           format: date-time
@@ -740,3 +889,59 @@ components:
           type: integer
           description: Segundos hasta que caduca el ticket
           example: 30
+
+    ReadReceipt:
+      type: object
+      required: [userId, lastReadSeq]
+      properties:
+        userId:
+          type: string
+          format: uuid
+        lastReadSeq:
+          type: integer
+          format: int64
+          description: Hasta qué seq ha leído este participante (0 si ninguno)
+
+    MarkReadRequest:
+      type: object
+      required: [upToSeq]
+      properties:
+        upToSeq:
+          type: integer
+          format: int64
+          minimum: 1
+
+    ReadState:
+      type: object
+      required: [conversationId, lastReadSeq]
+      properties:
+        conversationId:
+          type: string
+          format: uuid
+        lastReadSeq:
+          type: integer
+          format: int64
+          description: Valor efectivo del puntero; puede ser mayor que el enviado si ya habías leído más
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken:
+          type: string
+          maxLength: 200
+
+    UpdateProfileRequest:
+      type: object
+      description: Al menos un campo. Los que faltan no cambian.
+      properties:
+        displayName:
+          type: string
+          minLength: 1
+          maxLength: 50
+          example: "~*Ana*~"
+        personalMessage:
+          type: string
+          maxLength: 150
+          description: Cadena vacía para borrarlo
+          example: "De vacaciones ☀"
