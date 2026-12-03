@@ -9,7 +9,7 @@ Front, backend (Java, C#...) y cualquier cliente futuro dependen de este documen
 - **El WebSocket es un transporte más.** Las reglas de negocio (quién puede escribir, límites, idempotencia) son las mismas que en REST. El gateway solo traduce.
 - **Entrega al menos una vez, sin duplicados visibles.** El cliente descarta lo que ya tiene (por `message.id`) y reenvía con el mismo `clientId`.
 - **Lo persistente se recupera por `seq`.** Tras cualquier corte, el cliente pide lo que le falta.
-- **Lo efímero no se guarda** (escribiendo, presencia, zumbido). Se reservan nombres, pero no se implementan todavía.
+- **Lo efímero no se guarda** (escribiendo, presencia, zumbido).
 
 ## 2. Conexión
 
@@ -111,6 +111,78 @@ Pide lo que el cliente se perdió. Se envía al conectar y reconectar.
 - Máximo 50 conversaciones por petición.
 - Respuesta: `sync.response`. Si en una conversación `hasMore` es `true`, el cliente repite la petición con el último `seq` recibido.
 
+### `read.update`
+
+Marca la conversación como leída hasta un `seq`. Equivale a `POST /conversations/{id}/read`.
+
+```json
+{
+  "v": 1,
+  "type": "read.update",
+  "id": "7c4e...",
+  "data": { "conversationId": "uuid", "upToSeq": 42 }
+}
+```
+
+- `upToSeq` debe estar entre 1 y el último `seq` de la conversación; si es mayor, `error` con `INVALID`.
+- El puntero **nunca retrocede**. Enviar un valor menor o igual al actual es inofensivo (idempotente) y no genera eventos.
+- Respuesta: `read.ack` o `error`.
+
+### `presence.update`
+
+Cambia el estado del usuario. Afecta al usuario, no a la conexión: lo ven todas sus pestañas.
+
+```json
+{
+  "v": 1,
+  "type": "presence.update",
+  "id": "3d9a...",
+  "data": { "status": "busy" }
+}
+```
+
+- `status` es uno de `online`, `busy`, `away` o `invisible`. Cualquier otro valor da `error` con `INVALID`.
+- Respuesta: `presence.ack` o `error`.
+
+### `presence.sync`
+
+Pide una foto del estado de tus amigos. Se usa tras añadir un amigo nuevo, que no recibiría tu estado hasta el siguiente cambio. `data` va vacío.
+
+- Respuesta: `presence.snapshot`, con `replyTo`.
+
+### `typing.start` y `typing.stop`
+
+Avisan de que el usuario empieza o deja de escribir en una conversación.
+
+```json
+{
+  "v": 1,
+  "type": "typing.start",
+  "data": { "conversationId": "uuid" }
+}
+```
+
+- **No tienen respuesta**: son efímeros. Si no valen (conversación ajena, datos mal formados o demasiado frecuentes), se ignoran sin `error`.
+- `typing.start` se envía como mucho cada 3 segundos mientras se teclea. El servidor descarta los que lleguen antes de 2 segundos del anterior para esa conversación.
+
+### `buzz.send`
+
+Envía un zumbido a la conversación.
+
+```json
+{
+  "v": 1,
+  "type": "buzz.send",
+  "id": "5e1b...",
+  "data": { "conversationId": "uuid" }
+}
+```
+
+- Solo pueden enviarlo los participantes de la conversación.
+- **Límite: un zumbido cada 10 segundos por usuario y conversación.** El exceso recibe `error` con `RATE_LIMITED`.
+- Respuesta: `buzz.ack` o `error`.
+- Si el otro no está conectado, el zumbido simplemente no llega a nadie: no se guarda ni se acumula.
+
 ### `ping`
 
 Latido, cada 25 segundos. Los navegadores no pueden enviar tramas ping del protocolo, así que se hace a nivel de aplicación.
@@ -175,6 +247,8 @@ Alguien abrió una conversación contigo. Sin esto, tu cliente no sabría que ex
 
 `conversation` es el esquema `Conversation` de `openapi.yaml`.
 
+Se envía a **todas las conexiones de todos los participantes**, incluidas las otras pestañas de quien abrió el chat. Quien lo abrió ya tiene la conversación en la respuesta REST, así que el cliente descarta la que ya conoce por `id`.
+
 ### `sync.response`
 
 ```json
@@ -192,6 +266,115 @@ Alguien abrió una conversación contigo. Sin esto, tu cliente no sabría que ex
 
 - `messages` va en orden ascendente por `seq`, máximo 100 por conversación.
 - Una conversación a la que el usuario ya no pertenece o que no existe se omite sin error.
+
+### `read.ack`
+
+Confirma al emisor el valor efectivo de su puntero de lectura.
+
+```json
+{
+  "v": 1,
+  "type": "read.ack",
+  "replyTo": "7c4e...",
+  "data": { "conversationId": "uuid", "upToSeq": 42 }
+}
+```
+
+`upToSeq` puede ser mayor que el enviado si el usuario ya había leído más.
+
+### `read`
+
+Alguien ha leído hasta un `seq`. Solo se envía si el puntero **avanzó**. Llega a todas las conexiones de todos los participantes, salvo la que envió `read.update`. Incluye las otras pestañas de quien leyó, para que sincronicen su contador de no leídos.
+
+```json
+{
+  "v": 1,
+  "type": "read",
+  "data": { "conversationId": "uuid", "userId": "uuid", "upToSeq": 42 }
+}
+```
+
+- Si `userId` es el propio usuario: el contador de no leídos de esa conversación baja a los mensajes posteriores a `upToSeq`.
+- Si es otro participante: ese participante ha visto tus mensajes hasta `upToSeq`. Un mensaje tuyo está "visto" cuando su `seq` es menor o igual que el `lastReadSeq` del otro.
+
+### `presence.snapshot`
+
+Foto del estado de los amigos. Se envía **automáticamente al abrir la conexión** (sin `replyTo`) y como respuesta a `presence.sync`.
+
+```json
+{
+  "v": 1,
+  "type": "presence.snapshot",
+  "data": {
+    "own": "online",
+    "presences": [ { "userId": "uuid", "status": "busy" } ]
+  }
+}
+```
+
+- `own` es el estado que el propio usuario eligió. Puede ser `invisible`.
+- `presences` solo incluye amigos que no están `offline`. El que no aparece, está desconectado.
+
+### `presence.ack`
+
+Confirma al emisor de `presence.update` el estado aplicado.
+
+```json
+{ "v": 1, "type": "presence.ack", "replyTo": "3d9a...", "data": { "status": "busy" } }
+```
+
+### `presence`
+
+Cambia el estado de alguien.
+
+```json
+{
+  "v": 1,
+  "type": "presence",
+  "data": { "userId": "uuid", "status": "away" }
+}
+```
+
+- `status` es uno de `online`, `busy`, `away` u `offline`.
+- Recibes los cambios de **tus amigos**.
+- Para tu **propio** `userId` (las demás pestañas del usuario) llega el estado que *elegiste*, incluido `invisible`. La regla es: el estado tal como lo ve quien lo recibe.
+
+### `typing`
+
+Alguien escribe en una conversación. Se envía a las conexiones de **los demás participantes**, nunca a quien escribe.
+
+```json
+{
+  "v": 1,
+  "type": "typing",
+  "data": { "conversationId": "uuid", "userId": "uuid", "active": true }
+}
+```
+
+- `active: false` llega con `typing.stop`.
+- El cliente lo apaga solo si pasan 5 segundos sin otro `typing` activo, y cuando recibe un mensaje de ese usuario en esa conversación.
+
+### `buzz.ack`
+
+Confirma al emisor que el zumbido fue aceptado.
+
+```json
+{ "v": 1, "type": "buzz.ack", "replyTo": "5e1b...", "data": { "conversationId": "uuid" } }
+```
+
+### `buzz`
+
+Alguien te ha enviado un zumbido. Se envía a todas las conexiones de los **demás** participantes, nunca al emisor. Es efímero: quien no esté conectado en ese momento no lo recibe nunca.
+
+```json
+{
+  "v": 1,
+  "type": "buzz",
+  "data": { "conversationId": "uuid", "userId": "uuid" }
+}
+```
+
+El cliente sacude la ventana del chat y añade una línea local ("Pepe te ha enviado un zumbido") que no se guarda y se pierde al recargar.
 
 ### `pong`
 
@@ -219,6 +402,16 @@ Respuesta a `ping`, con `replyTo`.
 | `CONFLICT` | `clientId` reutilizado en otra conversación | 409 |
 | `RATE_LIMITED` | Demasiados mensajes | 429 |
 | `INTERNAL` | Fallo del servidor | 500 |
+
+## 5b. Reglas de presencia
+
+- **Estado elegido:** `online`, `busy`, `away` o `invisible`. **Estado visible para los demás:** `online`, `busy`, `away` u `offline`. Un usuario es `offline` si no tiene ninguna conexión abierta o si eligió `invisible`.
+- **Varias pestañas:** el usuario está conectado si tiene al menos una conexión.
+- **Estado inicial:** `online` en la primera conexión.
+- **El estado elegido vive solo en memoria.** Si el usuario cierra todas sus conexiones y pasan 5 segundos, se olvida y la siguiente vez empieza en `online`. Persistirlo queda para una fase posterior.
+- **Margen de 5 segundos antes de anunciar `offline`.** Una reconexión dentro de ese margen no produce ningún cambio, para evitar parpadeos.
+- **Quién ve qué:** solo los amigos (contactos aceptados). Un amigo nuevo ve tu estado en el siguiente cambio, al reconectar o tras `presence.sync`.
+- **Reinicio del servidor:** el estado se pierde, los clientes reconectan y se reanuncian solos.
 
 ## 6. Flujos
 
@@ -279,6 +472,10 @@ sequenceDiagram
 - **Al abrir:** refrescar la lista de conversaciones por REST, enviar `sync.request`, y reenviar los mensajes pendientes con su mismo `clientId`.
 - **Mientras haya conexión**, el sondeo por REST se detiene. Sin conexión, el cliente puede seguir usando REST.
 - **Orden de mensajes:** por `seq`, nunca por hora del reloj.
+- **"Está escribiendo":** `typing.start` como mucho cada 3 s mientras se teclea y `typing.stop` al enviar o vaciar el campo. Al recibir `typing`, se muestra el aviso y se apaga solo a los 5 s.
+- **Presencia:** al abrir la conexión se recibe el `presence.snapshot`. Tras aceptar o recibir una amistad nueva, se pide `presence.sync`.
+- **Zumbido:** el botón se desactiva 10 s tras enviar uno. Al recibir `buzz`, se sacude el chat (sin animación si el usuario pidió reducir el movimiento) y se añade una línea local. Un zumbido a una conversación que no está abierta se pierde.
+- **Cuándo marcar como leído:** al abrir una conversación con la ventana visible, y cada vez que llega un mensaje a un chat abierto y visible. Se agrupa con un retardo corto (unos 300 ms) y se envía el mayor `seq` visto.
 
 ## 8. Límites
 
@@ -290,6 +487,9 @@ sequenceDiagram
 | `message.send` por usuario | 20 cada 10 segundos |
 | Conversaciones por `sync.request` | 50 |
 | Mensajes por conversación en `sync.response` | 100 |
+| `typing.start` | 1 cada 2 segundos por usuario y conversación (el exceso se descarta en silencio) |
+| `buzz.send` | 1 cada 10 segundos por usuario y conversación (el exceso recibe `RATE_LIMITED`) |
+| Margen antes de anunciar `offline` | 5 segundos |
 | Inactividad antes de cerrar | 60 segundos |
 | Vida de un ticket | 30 segundos, un solo uso |
 
@@ -297,19 +497,20 @@ sequenceDiagram
 
 - **`realtime`** gestiona conexiones y traduce eventos. No tiene reglas de negocio: llama a la API pública de `conversations`.
 - **`conversations`** guarda el mensaje y, **cuando la transacción se ha confirmado**, publica un evento interno público `MessageSaved`. `realtime` lo escucha y lo empuja a los participantes. `conversations` no sabe que `realtime` existe.
-- **`identity`** expone una forma de verificar identidades que `realtime` usa para emitir y consumir tickets.
+- **`identity`** no interviene en el WebSocket: el ticket se emite a partir del usuario que ya autenticó el token en `POST /api/v1/realtime/tickets`, y `realtime` solo guarda el id de usuario.
+- **`presence`** guarda en memoria el estado de cada usuario y publica `PresenceChanged`. Pregunta a `contacts` quiénes son amigos. `realtime` lo llama al abrir y cerrar conexiones y empuja sus cambios. Dependencias: `realtime` → `presence` → `contacts`, sin ciclos.
+- **`typing`** no tiene módulo: `realtime` lo retransmite sin guardar nada, tras comprobar con `conversations` que quien escribe participa.
+- **`buzz`** tampoco tiene módulo: `realtime` comprueba con `conversations` que quien lo envía participa, aplica el límite y lo retransmite sin guardar nada.
+- **Límites en REST:** el límite de 20 mensajes cada 10 segundos se aplica solo a `message.send` por WebSocket. El envío por REST no lo tiene todavía.
 - **Limitación conocida:** las conexiones y los tickets viven en memoria de **una sola instancia**. Para escalar a varias instancias haría falta un broker (Redis pub/sub). Se documenta como decisión futura.
 
-## 10. Eventos reservados (aún sin implementar)
+## 10. Ideas para versiones futuras
 
-Se reservan los nombres para que añadirlos no rompa nada. Todos son efímeros: no se guardan.
+No forman parte del contrato; se anotan para no perderlas.
 
-| Evento | Dirección | Para qué |
-|---|---|---|
-| `typing.start` / `typing.stop` | cliente → servidor | "Está escribiendo". Como mucho cada 3 s |
-| `typing` | servidor → cliente | Aviso al otro participante. Se apaga solo a los 5 s |
-| `read.update` | cliente → servidor | "He leído hasta el `seq` N" (persistente, actualiza `last_read_seq`) |
-| `read` | servidor → cliente | El otro ha leído hasta N |
-| `presence.update` | cliente → servidor | Cambia mi estado (conectado, ocupado, ausente) |
-| `presence` | servidor → cliente | Estado de un contacto |
-| `buzz.send` / `buzz` | ambos | Zumbido, con límite de frecuencia |
+- **Persistir el estado elegido** entre sesiones (hoy solo vive en memoria) y pasar a `away` automáticamente tras un rato de inactividad.
+- **Guardar el zumbido como mensaje de sistema**, para que quede en el historial (hoy es efímero).
+- **Avisar de un zumbido en una conversación que no está abierta**, por ejemplo abriendo su ventana.
+- **Grupos:** el modelo de conversaciones ya los admite; faltarían los eventos de altas y bajas de participantes.
+- **Editar y borrar mensajes**, y adjuntos.
+- **Varias instancias del servidor:** conexiones, tickets y presencia pasarían de la memoria a un broker (Redis pub/sub).
