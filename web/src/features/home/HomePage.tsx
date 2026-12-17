@@ -6,6 +6,7 @@ import { ContactsPanel } from '../contacts/ContactsPanel'
 import { useAuth } from '../auth/useAuth'
 import { StatusSelector } from '../presence/StatusSelector'
 import { useRealtime } from '../realtime/useRealtime'
+import { ProfileEditor } from '../profile/ProfileEditor'
 
 export function HomePage() {
   const { user, logout } = useAuth()
@@ -30,7 +31,7 @@ export function HomePage() {
       <div>
         <header>
           <h1>Hola, {user?.displayName}</h1>
-          <p>@{user?.username}</p>
+          <ProfileEditor />
           <StatusSelector />
           <p>Tiempo real: {state === 'open' ? 'conectado' : 'reconectando…'}</p>
           <button onClick={logout}>Cerrar sesión</button>
