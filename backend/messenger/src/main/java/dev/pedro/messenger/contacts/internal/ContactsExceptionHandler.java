@@ -5,7 +5,12 @@ import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
 @RestControllerAdvice
+@Order(Ordered.LOWEST_PRECEDENCE - 10)
 class ContactsExceptionHandler {
 
     @ExceptionHandler(ContactException.class)

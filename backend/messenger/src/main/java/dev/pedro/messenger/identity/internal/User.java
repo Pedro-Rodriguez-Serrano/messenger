@@ -70,4 +70,18 @@ public class User {
     public String getPersonalMessage() { return personalMessage; }
     public String getAvatarUrl() { return avatarUrl; }
     public Instant getCreatedAt() { return createdAt; }
+
+    /**
+     * Cambia el perfil. null = sin cambios. Un mensaje personal vacío lo borra.
+     * Las reglas de longitud las comprueba ProfileService antes de llamar aquí.
+     */
+    public void updateProfile(String displayName, String personalMessage) {
+        if (displayName != null) {
+            this.displayName = displayName.trim();
+        }
+        if (personalMessage != null) {
+            String trimmed = personalMessage.trim();
+            this.personalMessage = trimmed.isEmpty() ? null : trimmed;
+        }
+    }
 }
