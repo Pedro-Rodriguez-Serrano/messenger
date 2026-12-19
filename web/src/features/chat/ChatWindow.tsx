@@ -7,6 +7,7 @@ import { useBuzz } from './useBuzz'
 import { useChat } from './useChat'
 import { useTypingIndicator } from './useTypingIndicator'
 import { useTypingNotifier } from './useTypingNotifier'
+import { isSoundEnabled, playBuzzSound, setSoundEnabled } from './buzzSound'
 
 const time = (iso: string) =>
     new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -20,10 +21,9 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
     const { typed, stop } = useTypingNotifier(conversation.id)
     const [text, setText] = useState('')
     const listRef = useRef<HTMLDivElement>(null)
-
     const lastSeq = messages.length > 0 ? messages[messages.length - 1].seq : 0
     const buzz = useBuzz(conversation.id, lastSeq)
-
+    const [soundOn, setSoundOn] = useState(() => isSoundEnabled())
     const names = new Map(conversation.participants.map((p) => [p.id, p.displayName]))
     const others = conversation.participants.filter((p) => p.id !== user?.id)
     const title = others.map((p) => p.displayName).join(', ')
@@ -141,6 +141,19 @@ export function ChatWindow({ conversation }: { conversation: Conversation }) {
                 <button type="button" onClick={() => void buzz.send()} disabled={!buzz.canSend}>
                     {buzz.secondsLeft > 0 ? `Zumbido (${buzz.secondsLeft})` : 'Zumbido'}
                 </button>
+                {' '}
+                <label>
+                    <input
+                        type="checkbox"
+                        checked={soundOn}
+                        onChange={(e) => {
+                            setSoundOn(e.target.checked)
+                            setSoundEnabled(e.target.checked)
+                            if (e.target.checked) void playBuzzSound() // una muestra para comprobar el volumen
+                        }}
+                    />{' '}
+                    Sonido
+                </label>
             </form>
         </section>
     )

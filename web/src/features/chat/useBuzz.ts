@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { RealtimeError } from '../../api/realtime'
 import { useAuth } from '../auth/useAuth'
 import { useRealtime } from '../realtime/useRealtime'
+import { playBuzzSound } from './buzzSound'
 
 const COOLDOWN_SECONDS = 10
 const SHAKE_MS = 1_000
@@ -50,6 +51,7 @@ export function useBuzz(conversationId: string, lastSeq: number) {
             if (event.conversationId !== conversationId) return
             addNote(event.userId)
             shake()
+            void playBuzzSound()
         })
     }, [client, conversationId, addNote, shake])
 
@@ -67,6 +69,7 @@ export function useBuzz(conversationId: string, lastSeq: number) {
             await client.sendBuzz(conversationId)
             addNote(user.id) // quien lo envía también ve la línea y sacude su ventana
             shake()
+            void playBuzzSound()
             setSecondsLeft(COOLDOWN_SECONDS)
         } catch (e) {
             setError(e instanceof RealtimeError ? e.message : 'No se pudo enviar el zumbido')
