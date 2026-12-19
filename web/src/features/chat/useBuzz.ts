@@ -5,7 +5,7 @@ import { useRealtime } from '../realtime/useRealtime'
 import { playBuzzSound } from './buzzSound'
 
 const COOLDOWN_SECONDS = 10
-const SHAKE_MS = 1_000
+const SHAKE_MS = 1_200
 
 /** Línea local ("X te ha enviado un zumbido"): no se guarda y se pierde al recargar. */
 export interface BuzzNote {

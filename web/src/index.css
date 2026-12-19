@@ -111,6 +111,22 @@ code {
 }
 
 @keyframes buzz-shake {
+  0%   { transform: translateX(0); }
+  15%  { transform: translateX(-5px) rotate(-0.5deg); }
+  30%  { transform: translateX(5px) rotate(0.5deg); }
+  45%  { transform: translateX(-4px); }
+  60%  { transform: translateX(4px); }
+  75%  { transform: translateX(-2px); }
+  100% { transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .buzz-shake {
+    animation: buzz-shake 1.1s ease-in-out;
+  }
+}
+
+/*@keyframes buzz-shake {
   0%, 100% { transform: translate(0, 0); }
   10% { transform: translate(-8px, 2px) rotate(-0.5deg); }
   20% { transform: translate(8px, -2px) rotate(0.5deg); }
@@ -129,6 +145,6 @@ code {
 
 @media (prefers-reduced-motion: reduce) {
   .buzz-shake {
-    animation: none;
+    animation: buzz-shake 1.1s ease-in-out;
   }
-}
+}*/
